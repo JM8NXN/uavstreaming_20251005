@@ -1,0 +1,12 @@
+env is UAV, scenario is uav, algo is mat, exp is uav, max seed is 1
+seed is 1:
+wandb: Currently logged in as: jm8nxn (jm8nxn-university-of-electro-communications) to https://api.wandb.ai. Use `wandb login --relogin` to force relogin
+wandb: WARNING Using a boolean value for 'reinit' is deprecated. Use 'return_previous' or 'finish_previous' instead.
+wandb: Tracking run with wandb version 0.20.1
+wandb: Run data is saved locally in /home/labliu3/iimura/on-policy/onpolicy/scripts/results/UAV/uav/mat/uav/wandb/run-20250707_033353-hrrxjo8t
+wandb: Run `wandb offline` to turn off syncing.
+wandb: Syncing run mat_uav_seed1
+wandb: ⭐️ View project at https://wandb.ai/jm8nxn-university-of-electro-communications/UAV
+wandb: 🚀 View run at https://wandb.ai/jm8nxn-university-of-electro-communications/UAV/runs/hrrxjo8t
+u are choosing mat, we disable RNN flags
+choose to use gpu...

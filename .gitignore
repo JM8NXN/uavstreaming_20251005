@@ -1,0 +1,38 @@
+# === ML / SAR artifacts ===
+# W&B runs & logs
+wandb/
+**/wandb/
+*.wandb
+
+# Results / outputs / checkpoints
+results/
+**/results/
+runs/
+outputs/
+checkpoints/
+logs/
+*.log
+
+# Model weights / big artifacts
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.npz
+*.bin
+*.h5
+*.npy
+*.pkl
+*.tar
+*.tar.gz
+*.zip
+*.7z
+*.mp4
+
+# Python junk
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.ipynb_checkpoints/
