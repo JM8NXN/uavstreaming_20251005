@@ -9,7 +9,7 @@ from .fov_matrix import fov_matrix_1sigma, fov_matrix_2sigma
 import matplotlib.pyplot as plt
 
 
-class CommunicationEnv(gym.Env):
+class UAVStreamEnv(gym.Env):
     def __init__(
         self,
         args,

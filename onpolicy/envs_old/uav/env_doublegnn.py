@@ -7,7 +7,7 @@ import gym
 from gym import spaces 
 
 
-class CommunicationEnv(gym.Env):
+class UAVStreamEnv(gym.Env):
     def __init__(
         self,
         args,

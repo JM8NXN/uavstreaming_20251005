@@ -79,29 +79,29 @@ class UAVRunner(Runner):
                                 self.num_env_steps,
                                 int(total_num_steps / (end - start))))
 
-                if self.env_name == "UAV":
-                    env_infos = {}
-                    # ---- スレッドごとに episode_done をチェック ----
-                    ep_stats  = []            # ここに episode 終了時の dict を溜める
-                    idv_lists = [[] for _ in range(self.num_agents)]
+                # if self.env_name == "UAV":
+                env_infos = {}
+                # ---- スレッドごとに episode_done をチェック ----
+                ep_stats  = []            # ここに episode 終了時の dict を溜める
+                idv_lists = [[] for _ in range(self.num_agents)]
 
-                    for info in infos:        # infos = list(n_threads)
-                        if info["episode_done"]:
-                            ep_stats.append(info["stats"])
-                        # 個別報酬は毎ステップ収集で OK
-                        for agent_id in range(self.num_agents):
-                            idv_lists[agent_id].append(info["individual_reward"][agent_id])
+                for info in infos:        # infos = list(n_threads)
+                    if info["episode_done"]:
+                        ep_stats.append(info["stats"])
+                    # 個別報酬は毎ステップ収集で OK
+                    for agent_id in range(self.num_agents):
+                        idv_lists[agent_id].append(info["individual_reward"][agent_id])
 
-                    # ---- 統計値を平均して env_infos に ----
-                    if ep_stats:                                  # 少なくとも1スレッド終わっていれば
-                        mean_stats = {k: np.mean([d[k] for d in ep_stats]) for k in ep_stats[0]}
-                        for k, v in mean_stats.items():
-                            env_infos[f"stats/{k}"] = [float(v)]  # リストで包む
+                # ---- 統計値を平均して env_infos に ----
+                if ep_stats:                                  # 少なくとも1スレッド終わっていれば
+                    mean_stats = {k: np.mean([d[k] for d in ep_stats]) for k in ep_stats[0]}
+                    for k, v in mean_stats.items():
+                        env_infos[f"stats/{k}"] = [float(v)]  # リストで包む
 
-                    # ---- 個別報酬も平均 ----
-                    for agent_id, lst in enumerate(idv_lists):
-                        if lst:
-                            env_infos[f"agent{agent_id}/reward"] = [float(np.mean(lst))]
+                # ---- 個別報酬も平均 ----
+                for agent_id, lst in enumerate(idv_lists):
+                    if lst:
+                        env_infos[f"agent{agent_id}/reward"] = [float(np.mean(lst))]
 
                 train_infos["average_episode_rewards"] = np.mean(self.buffer.rewards) * self.episode_length
                 print("average episode rewards is {}".format(train_infos["average_episode_rewards"]))

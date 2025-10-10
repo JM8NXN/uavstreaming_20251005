@@ -10,7 +10,7 @@ from scipy.special import expi
 from .fov_matrix import fov_matrix_1sigma, fov_matrix_2sigma
 
 
-class CommunicationEnv(gym.Env):
+class UAVStreamEnv(gym.Env):
     def __init__(
         self,
         args,

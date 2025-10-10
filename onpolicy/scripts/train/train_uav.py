@@ -11,15 +11,24 @@ import numpy as np
 from pathlib import Path
 import torch
 from onpolicy.config import get_config
-from onpolicy.envs.uav.env import CommunicationEnv
+from onpolicy.envs.uav.env_proposal import UAVStreamEnv
+from onpolicy.envs.uav.env_nonrelay import UAVStreamNonRelayEnv
+from onpolicy.envs.uav.env_noregion import UAVStreamNoRegionEnv
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
 """Train script for UAVs."""
 
+ENV_NAME_TABLE = {
+    "proposal": UAVStreamEnv,
+    "non_relay": UAVStreamNonRelayEnv,
+    "no_region": UAVStreamNoRegionEnv
+}
+
 def make_train_env(all_args):
     def get_env_fn(rank):
         def init_env():
-            env = CommunicationEnv(all_args)
+            EnvCls = ENV_NAME_TABLE[all_args.env_name]
+            env = EnvCls(all_args)
             env.seed(all_args.seed + rank * 1000)
             return env
         return init_env
@@ -32,7 +41,8 @@ def make_train_env(all_args):
 def make_eval_env(all_args):
     def get_env_fn(rank):
         def init_env():
-            env = CommunicationEnv(all_args)
+            EnvCls = ENV_NAME_TABLE[all_args.env_name]
+            env = EnvCls(all_args)
             env.seed(all_args.seed * 50000 + rank * 10000)
             return env
         return init_env
@@ -97,8 +107,9 @@ def main(args):
         torch.set_num_threads(all_args.n_training_threads)
 
     # run dir
-    run_dir = Path(os.path.split(os.path.dirname(os.path.abspath(__file__)))[
-                   0] + "/results") / all_args.env_name / all_args.scenario_name / all_args.algorithm_name / all_args.experiment_name
+    run_dir = Path(os.path.split(os.path.dirname(os.path.abspath(__file__)))[0] + "/results") \
+            / all_args.env_name / all_args.scenario_name / all_args.env_name \
+            / all_args.algorithm_name / all_args.movement_mode / all_args.experiment_name
     if not run_dir.exists():
         os.makedirs(str(run_dir))
 
@@ -109,19 +120,33 @@ def main(args):
         # name にアルゴリズム名やシードと一緒にタイムスタンプも付与
         run_name = (
             f"{all_args.algorithm_name}_"
+            f"{all_args.env_name}_"
+            f"{all_args.movement_mode}_"
             f"{all_args.experiment_name}_"
             f"seed{all_args.seed}_"
             f"{now}"
-        )        
+        )
+        penalty_tag = (
+            f"wtj{all_args.weight_temp_jitter:g}-"
+            f"wsj{all_args.weight_space_jitter:g}-"
+            f"stall{all_args.stall_penalty:g}"
+        )
         run = wandb.init(config=all_args,
                          project=all_args.env_name,
                          entity=all_args.user_name,
                          notes=socket.gethostname(),
                          name=run_name,
-                         group=all_args.scenario_name,
+                         group=(
+                            f"{all_args.scenario_name}-"
+                            f"{all_args.env_name}-"
+                            f"{all_args.bitrate_profile}-"
+                            f"{all_args.movement_mode}-"
+                            f"{penalty_tag}"
+                         ),
                          dir=str(run_dir),
                          job_type="training",
                          reinit=True)
+                         
     else:
         if not run_dir.exists():
             curr_run = 'run1'
@@ -135,8 +160,10 @@ def main(args):
         if not run_dir.exists():
             os.makedirs(str(run_dir))
 
-    setproctitle.setproctitle(str(all_args.algorithm_name) + "-" + \
-        str(all_args.env_name) + "-" + str(all_args.experiment_name) + "@" + str(all_args.user_name))
+    setproctitle.setproctitle(
+        f"{all_args.algorithm_name}-{all_args.env_name}-{all_args.env_name}-"
+        f"{all_args.experiment_name}@{all_args.user_name}"
+    )
 
     # seed
     torch.manual_seed(all_args.seed)

@@ -180,7 +180,7 @@ def get_config():
 
     # env parameters
     parser.add_argument("--movement_mode", type=str, default='shuffle', help="specify the name of scenario")
-    parser.add_argument("--env_name", type=str, default='StarCraft2', help="specify the name of environment")
+    parser.add_argument("--env_name", type=str, default='proposal', help="specify the name of environment")
     parser.add_argument("--use_obs_instead_of_state", action='store_true',
                         default=False, help="Whether to use global state or concatenated obs")
 
@@ -312,11 +312,15 @@ def get_config():
 
     parser.add_argument("--use_linear_utility", action="store_true",
         help="use linear utility instead of logarithmic (default).")
-    parser.add_argument("--weight_temp_jitter", type=float, default=0.1,
+    parser.add_argument("--carrier_frequency", type=float, default=2.4e9,
+        help="the carrier frequency.")
+    parser.add_argument("--bitrate_profile", type=str, default="chicago",
+        help="the bitrate profile.")
+    parser.add_argument("--weight_temp_jitter", type=float, default=0.2,
         help="the weight of temporal jitter penalty.")
-    parser.add_argument("--weight_space_jitter", type=float, default=0.1,
+    parser.add_argument("--weight_space_jitter", type=float, default=0.2,
         help="the weight of spacial jitter penalty.")
-    parser.add_argument("--stall_penalty", type=float, default=1.0,
+    parser.add_argument("--stall_penalty", type=float, default=10.0,
         help="the video stall penalty.")
     parser.add_argument("--area_side", type=float, default=1000.0,
         help="the side length of the SAR region.")

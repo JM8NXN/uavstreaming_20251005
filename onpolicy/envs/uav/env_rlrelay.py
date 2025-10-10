@@ -9,12 +9,11 @@ from numpy.polynomial.hermite import hermgauss
 from numpy.polynomial.laguerre import laggauss
 from scipy.special import expi
 from scipy.special import exp1
-from scipy.special import i0 
 from scipy.special import i0e
 from .fov_matrix import fov_matrix_1sigma, fov_matrix_2sigma
 
 
-class CommunicationEnv(gym.Env):
+class UAVStreamEnv(gym.Env):
     def __init__(
         self,
         args,
@@ -24,7 +23,6 @@ class CommunicationEnv(gym.Env):
         Initialize the Communication Environment.
         """
         self.debug = False
-        self.stats_last_n_subcarriers = 0
 
         self.n_uavs = args.num_agents
         self.episode_limit = args.episode_length
@@ -39,22 +37,25 @@ class CommunicationEnv(gym.Env):
         self.fov_m_tiles = 10
         self.fov_n_tiles = 10
         self.all_fov_tiles = self.fov_n_tiles * self.fov_m_tiles
-        self.video_quality_max = 5
+        self.video_quality_max = 7
         self.n_relay_uav_candidate = 1
-        # self.K_factor = 15
-        # A2A (UAV-UAV) LoS: N(20, 4^2) [dB]
-        self.K_a2a_los_mu_db = 20.0
-        self.K_a2a_los_sigma_db = 4.0
-        # A2G (UAV-pilot) LoS: N(9, 3.5^2) [dB]
-        self.K_a2g_los_mu_db = 9.0
-        self.K_a2g_los_sigma_db = 3.5
+        self.K_factor_a2a_los_db = 20.0
+        self.K_factor_a2g_los_db = 9.0
+        self.K_factor_a2a_los = 10**(self.K_factor_a2a_los_db / 10.0)
+        self.K_factor_a2g_los = 10**(self.K_factor_a2g_los_db / 10.0)
+        # # A2A (UAV-UAV) LoS: N(20, 4^2) [dB]
+        # self.K_a2a_los_mu_db = 20.0
+        # self.K_a2a_los_sigma_db = 4.0
+        # # A2G (UAV-pilot) LoS: N(9, 3.5^2) [dB]
+        # self.K_a2g_los_mu_db = 9.0
+        # self.K_a2g_los_sigma_db = 3.5
 
-        self.K_a2a_los_lin = np.ones(self.n_uavs)  # shape (N,)
-        self.K_a2g_los_lin = np.ones(self.n_uavs)  # shape (N,)
+        # self.K_a2a_los_lin = np.ones(self.n_uavs)  # shape (N,)
+        # self.K_a2g_los_lin = np.ones(self.n_uavs)  # shape (N,)
 
         # サブキャリア
-        self.n_subcarriers = 60  # サブキャリアの数
-        self.n_agent_subcarriers = self.n_subcarriers // self.n_uavs  # サブキャリアの数
+        self.n_agent_subcarriers = 5
+        self.n_subcarriers = self.n_agent_subcarriers * self.n_uavs  # サブキャリアの数
 
         # LOS/NLOS時のシャドウイング用パラメータ
         self.mean_eta_los = 1.6
@@ -63,10 +64,10 @@ class CommunicationEnv(gym.Env):
         self.variance_eta_nlos = 8.0
         self.a = 12.08
         self.b = 0.11
-        self.f_c = 2e9  # Hz
-        self.c_0 = 3e8    # m/s
+        self.f_c = 2.0e9  # Hz
+        self.c_0 = 3.0e8    # m/s
         self.power_uav = 0.1  # W
-        self.total_bandwidth = 20e6
+        self.total_bandwidth = 20.0e6
         self.sub_bandwidth = self.total_bandwidth / self.n_subcarriers
         self.noise_power = (1.38e-23)*290
         self.tx_power_per_sc = 3.0e-3
@@ -80,23 +81,26 @@ class CommunicationEnv(gym.Env):
         self.uav_destination = np.zeros((self.n_uavs, 3))
 
         self.previous_fov_bitrate_mean = np.zeros(self.n_uavs) # 1ステップ前のFoV内の平均動画品質
+        self.prev_util_mean = np.full(self.n_uavs, np.nan, dtype=np.float64)
         self.p_v = 0.3  # 垂直視角が固定値となる確率
 
         # self.bitrate_for_video_quality = [1028, 2497, 3748, 4940, 6208]  # 各品質レベルに対するタイルのビットレート，35, 40, 45, 50QP
+        # [0, 0.44, 0.82, 1.17, 1.49], [4.62]
         self.bitrate_for_video_quality = np.array(
-            [1088, 2970, 7135, 16134, 33617],
+            # [1088, 2970, 7135, 16134, 33617], # 各品質レベルに対するタイルのビットレート，22, 27, 32, 37, 42QP
+            # [3385, 5869, 9723, 15540, 24370], 33, 36, 39, 42, 45
+            # [9723, 13324, 18072, 24370, 32648],
+            [1882, 3385, 5870, 9723, 15540, 24370, 37717],
               dtype=np.float32
-          )   # 各品質レベルに対するタイルのビットレート，22, 27, 32, 37, 42QP
+          )   
+        
         self.h_mean = 0
         self.v_mean = -np.pi/180*30
         self.h_var = np.pi/180*50 # 水平方向の分散
         self.v_var = np.pi/180*20 # 垂直方向の分散
 
-        # self.fov_matrix_1sigma = fov_matrix_1sigma.astype(bool)
-        # self.fov_matrix_2sigma = fov_matrix_2sigma.astype(bool)
-
-        self.n_tiles_1sigma = 226
-        self.n_tiles_2sigma = 400
+        # self.n_tiles_1sigma = 226
+        # self.n_tiles_2sigma = 400
 
         self._in_base_top = 11
         self._in_base_left = 13
@@ -108,35 +112,20 @@ class CommunicationEnv(gym.Env):
         self.enforce_power_cap = False  # 監視のみ（Trueで上限を厳密適用）
         self.power_cap_epsilon = 0.0    # 許容マージン(必要なら>0)
 
-        # 統計用（resetで形状に合わせて初期化し直す）
-        self.sc_use_hist = None
-        self.sc_use_hist_per_agent = None
-        self.sc_use_max_per_agent = None
-        self.sc_use_max_global = 0
-        self.sc_use_sum_per_agent = None
-
-        self.sc_power_max_w_per_agent = None
-        self.sc_power_max_global_w = 0.0
-
-        self.sc_violation_steps = 0
-        self.sc_violation_count = None
 
         self.env_change = True
 
         self.weight_utility_reward = 1.0
         self.weight_temporal_jitter_penalty = args.weight_temp_jitter
-        self.weight_spacial_jitter_penalty = args.weight_space_jitter
+        self.weight_spatial_jitter_penalty = args.weight_space_jitter
         self.stall_penalty = args.stall_penalty
         self.reward_scale = 1.0e4
-        self.reward_scale_log = 1.0e5
         self.shared_reward = False
-        self.n_violate = 0
         self.steps = 0
 
-        self.log_reward_flag = False
-        self.reference_bitrate = self.bitrate_for_video_quality[0] * self.all_fov_tiles
+        self.log_reward_flag = (not args.use_linear_utility)
+        self.reference_bitrate = self.bitrate_for_video_quality[0]
 
-        self.part_flag = True
         share_obs_dim = self._get_share_obs_size()
         self.share_observation_space = [
             spaces.Box(
@@ -147,8 +136,6 @@ class CommunicationEnv(gym.Env):
         ]
 
         obs_num_agent = 3 + 3 * self.n_relay_uav_candidate
-        if not self.part_flag:
-            obs_num_agent += 5 * self.n_uavs
 
 
         obs_space = spaces.Box(low=-np.inf, high=np.inf,
@@ -157,7 +144,8 @@ class CommunicationEnv(gym.Env):
         self.observation_space = [obs_space for _ in range(self.n_uavs)]
 
         self.n_relay_actions = 1 + self.n_relay_uav_candidate
-        self.n_video_actions = self.video_quality_max
+        self.n_video_in_actions = self.video_quality_max
+        self.n_video_out_actions = self.video_quality_max
 
         row_top, row_bottom = sorted((int(self._in_base_top),  int(self._in_base_bottom)))
         col_left, col_right = sorted((int(self._in_base_left), int(self._in_base_right)))
@@ -169,8 +157,9 @@ class CommunicationEnv(gym.Env):
 
         self.action_space = [
             spaces.MultiDiscrete([
-                self.n_video_actions, self.n_width_horizon, 
-                self.n_width_upper, self.n_width_lower
+                self.n_relay_actions,
+                self.n_video_in_actions, self.n_video_out_actions, 
+                self.n_width_horizon, self.n_width_upper, self.n_width_lower
                 ])
             for _ in range(self.n_uavs)
         ]
@@ -185,13 +174,14 @@ class CommunicationEnv(gym.Env):
 
         self.reward = np.zeros(self.n_uavs)
 
-        self.agent_relay_flag = [False for _ in range(self.n_uavs)]         # リレーするか否か [[エージェント0がリレーするか],[],…]
-        self.relay_actions = [0] * self.n_uavs
-        self.relay_uav = [0] * self.n_uavs
-        self.video_quality_in = [0] * self.n_uavs
-        self.width_horizon = [0] * self.n_uavs
-        self.width_upper = [0] * self.n_uavs
-        self.width_lower = [0] * self.n_uavs
+        self.agent_relay_flag   = np.zeros(self.n_uavs, dtype=bool)
+        self.relay_actions      = np.zeros(self.n_uavs, dtype=int)
+        self.relay_uav          = np.zeros(self.n_uavs, dtype=int)
+        self.video_quality_in   = np.zeros(self.n_uavs, dtype=int)
+        self.video_quality_out  = np.zeros(self.n_uavs, dtype=int)
+        self.width_horizon      = np.zeros(self.n_uavs, dtype=int)
+        self.width_upper        = np.zeros(self.n_uavs, dtype=int)
+        self.width_lower        = np.zeros(self.n_uavs, dtype=int)
 
 
         self.scale_distance = 1000.0
@@ -214,21 +204,16 @@ class CommunicationEnv(gym.Env):
         # initialize episode
         self.steps = 0
         self.previous_fov_bitrate_mean = np.zeros(self.n_uavs) # 1ステップ前のFoV内の平均動画品質
-        self.n_violate = 0
+        self.prev_util_mean[:] = np.nan
         self.n_relay_stats = 0
-        self.over_subcarrier_sum = 0
-        self.stats_last_n_subcarriers = 0
         self.stats_transmission_rate = 0
-        self.stats_1sigma_quality = 0
-        self.stats_2sigma_quality = 0
         self.stats_in_quality  = 0
         self.stats_out_quality = 0
+        self.stats_out_action = 0
+        self.stats_in_out_same = 0
         self.stats_n_sent_tiles = 0
-        self.stats_n_sent_1sigma_tiles = 0
-        self.stats_n_sent_2sigma_tiles = 0
         self.stats_n_sent_in_tiles  = 0
         self.stats_n_sent_out_tiles = 0        
-        self.stats_qoe = 0
         self.stats_bitrate_reward = 0
         self.stats_temp_jitter_penalty = 0
         self.stats_space_jitter_penalty = 0
@@ -237,20 +222,6 @@ class CommunicationEnv(gym.Env):
         self.stats_horizon_action = 0
         self.stats_upper_action = 0
         self.stats_lower_action = 0
-
-        self.sc_use_hist = np.zeros(self.n_subcarriers + 1, dtype=int)
-        self.sc_use_hist_per_agent = np.zeros((self.n_uavs, self.n_subcarriers + 1), dtype=int)
-        self.sc_use_max_per_agent = np.zeros(self.n_uavs, dtype=int)
-        self.sc_use_max_global = 0
-        self.sc_use_sum_per_agent = np.zeros(self.n_uavs, dtype=float)
-
-        self.sc_power_max_w_per_agent = np.zeros(self.n_uavs, dtype=float)
-        self.sc_power_max_global_w = 0.0
-        
-        self.sc_violation_steps = 0
-        self.sc_violation_count = np.zeros(self.n_uavs, dtype=int)
-
-
 
         if self.movement_mode == "shuffle":
             # --- パイロット: ランダム静止 ---
@@ -306,12 +277,13 @@ class CommunicationEnv(gym.Env):
         else:
             raise NameError
 
-        self._resample_K_factors()
+        # self._resample_K_factors()
         self._update_distances_angles()
 
-        self.relay_actions = self.decide_relay_greedy_delta_with_power_cap(
-            S_eval=self.n_agent_subcarriers
-        )
+        # self.relay_actions = self.decide_relay_greedy_delta_with_power_cap(
+        #     S_eval=self.n_agent_subcarriers
+        # )
+        self.choose_single_relay_candidate(S_eval=self.n_agent_subcarriers, store=True)
 
         obs = self._get_obs()
         return obs
@@ -320,17 +292,16 @@ class CommunicationEnv(gym.Env):
     def change_env(self):
         self.env_change = True
 
-    def _resample_K_factors(self):
-        K_a2a_db = np.random.normal(self.K_a2a_los_mu_db, self.K_a2a_los_sigma_db, size=self.n_uavs)
-        self.K_a2a_los_lin = 10**(K_a2a_db / 10.0)
+    # def _resample_K_factors(self):
+    #     K_a2a_db = np.random.normal(self.K_a2a_los_mu_db, self.K_a2a_los_sigma_db, size=self.n_uavs)
+    #     self.K_a2a_los_lin = 10**(K_a2a_db / 10.0)
 
-        K_a2g_db = np.random.normal(self.K_a2g_los_mu_db, self.K_a2g_los_sigma_db, size=self.n_uavs)
-        self.K_a2g_los_lin = 10**(K_a2g_db / 10.0)
+    #     K_a2g_db = np.random.normal(self.K_a2g_los_mu_db, self.K_a2g_los_sigma_db, size=self.n_uavs)
+    #     self.K_a2g_los_lin = 10**(K_a2g_db / 10.0)
 
     def step(self, actions):
         # print(f"actions: {actions}")
         # Decide relay and subcarrier selections
-        self.violate_flag = False
 
         self.reward = np.zeros(self.n_uavs)
         
@@ -342,47 +313,27 @@ class CommunicationEnv(gym.Env):
 
         for agent_index in range(self.n_uavs):
             self.video_quality_in[agent_index]  = int(actions[agent_index][0]) + 1
-            self.width_horizon[agent_index]     = int(actions[agent_index][1])
-            self.width_upper[agent_index]       = int(actions[agent_index][2])
-            self.width_lower[agent_index]       = int(actions[agent_index][3])
+            self.video_quality_out[agent_index] = int(actions[agent_index][1]) + 1
+            self.width_horizon[agent_index]     = int(actions[agent_index][2])
+            self.width_upper[agent_index]       = int(actions[agent_index][3])
+            self.width_lower[agent_index]       = int(actions[agent_index][4])
+
+            self.stats_out_action       += self.video_quality_out[agent_index]
+            self.video_quality_out[agent_index] = \
+                min(self.video_quality_in[agent_index], self.video_quality_out[agent_index])
             
             self.stats_in_quality       += self.video_quality_in[agent_index]
+            self.stats_out_quality      += self.video_quality_out[agent_index]
             self.stats_horizon_action   += self.width_horizon[agent_index]
             self.stats_upper_action     += self.width_upper[agent_index]
             self.stats_lower_action     += self.width_lower[agent_index]
 
-        self.n_dir, self.n_a2a_sbcr_relay, self.n_a2g_sbcr_relay, self.S_act = self.allocate_global_sc_with_commits(self.relay_actions)
-
-        # === 同時SC利用と電力上限の監視を記録 ==========================
-        any_violation_this_step = False
-        for i in range(self.n_uavs):
-            s = int(self.S_act[i])
-            s = max(0, min(self.n_subcarriers, s))  # 安全クリップ
-
-            # ヒスト・最大・平均用累積
-            self.sc_use_hist[s] += 1
-            self.sc_use_hist_per_agent[i, s] += 1
-            if s > self.sc_use_max_per_agent[i]:
-                self.sc_use_max_per_agent[i] = s
-            if s > self.sc_use_max_global:
-                self.sc_use_max_global = s
-            self.sc_use_sum_per_agent[i] += s
-
-            # 瞬時送信電力
-            p_inst = s * float(self.tx_power_per_sc)
-            if p_inst > self.sc_power_max_w_per_agent[i]:
-                self.sc_power_max_w_per_agent[i] = p_inst
-            if p_inst > self.sc_power_max_global_w:
-                self.sc_power_max_global_w = p_inst
-
-            # 上限超え判定
-            if p_inst > (self.power_limit_w + self.power_cap_epsilon):
-                self.sc_violation_count[i] += 1
-                any_violation_this_step = True
-
-        if any_violation_this_step:
-            self.sc_violation_steps += 1
+            if self.video_quality_in[agent_index] == self.video_quality_out[agent_index]:
+                self.stats_in_out_same += 1
         
+
+        self.n_dir, self.n_a2a_sbcr_relay, self.n_a2g_sbcr_relay, self.S_act = \
+            self.allocate_global_sc_with_commits(self.relay_actions)
 
         # リレーするかどうかのフラグ
         for uav_index, relay_uav_index in enumerate(self.relay_actions):
@@ -394,8 +345,8 @@ class CommunicationEnv(gym.Env):
             else:
                 self.agent_relay_flag[uav_index] = False
 
-        total_transmission_rate = [0] * self.n_uavs
-        stats_total_transmission_rate = [0] * self.n_uavs
+        total_transmission_rate = np.zeros(self.n_uavs)
+        stats_total_transmission_rate = np.zeros(self.n_uavs)
 
         for uav_index in range(self.n_uavs):
             # calculate transmission rate 
@@ -442,63 +393,67 @@ class CommunicationEnv(gym.Env):
             n_tiles_in  = int(in_mask.sum())
             n_tiles_out = int(out_mask.sum())
 
-            video_in_idx = self.video_quality_in[uav_index] - 1
-            bitrate_in  = self.bitrate_for_video_quality[video_in_idx] * n_tiles_in
-            bitrate_out = self.bitrate_for_video_quality[0] * n_tiles_out
+            video_in_idx    = self.video_quality_in[uav_index] - 1
+            video_out_idx   = self.video_quality_out[uav_index] - 1
+            bitrate_in      = self.bitrate_for_video_quality[video_in_idx] * n_tiles_in
+            bitrate_out     = self.bitrate_for_video_quality[video_out_idx] * n_tiles_out
 
             total_required_bitrate = bitrate_in + bitrate_out
 
             # video stall
             if total_transmission_rate[uav_index] < total_required_bitrate:
+                self.prev_util_mean[uav_index] = np.nan
                 self.previous_fov_bitrate_mean[uav_index] = 0
                 self.reward[uav_index] -= self.stall_penalty
-                self.stats_stall_penalty -= self.stall_penalty
-                self.stats_qoe -= self.stall_penalty
+                self.stats_stall_penalty += self.stall_penalty
                 continue
 
             self.stats_n_sent_tiles += 1
 
-            spacial_jitter = 0
+            spatial_jitter = 0
             current_bitrate_mean = 0
 
             sent_tiles = np.ones((self.m_tiles, self.n_tiles), dtype=np.uint8)
             sent_tiles[in_mask] = self.video_quality_in[uav_index]
-
+            sent_tiles[out_mask] = self.video_quality_out[uav_index]
+            
             # calculate total bitrate of the tiles in FoV
-            fov_tiles_matrix = self.generate_fov_matrix(0, 0)
+            fov_tiles_matrix = self.generate_fov_matrix()
             fov_bitrates = self.bitrate_for_video_quality[sent_tiles[fov_tiles_matrix] - 1]
-            fov_total_bitrate = fov_bitrates.sum()
             current_bitrate_mean = fov_bitrates.mean()
-            spacial_jitter = fov_bitrates.std()
             
             if self.log_reward_flag:
-                util = np.log(current_bitrate_mean / self.reference_bitrate + 1)
-                self.reward[uav_index] += util * self.weight_utility_reward
-                self.stats_bitrate_reward += util * self.weight_utility_reward
-            else:
-                util = current_bitrate_mean / self.reward_scale
+                util = np.log(current_bitrate_mean / self.reference_bitrate)
                 self.reward[uav_index] += util * self.weight_utility_reward
                 self.stats_bitrate_reward += util * self.weight_utility_reward
 
-            # calculate temporal jitter penalty
-            if self.previous_fov_bitrate_mean[uav_index] != 0:
-                temp_jit = abs(current_bitrate_mean - self.previous_fov_bitrate_mean[uav_index]) * self.weight_temporal_jitter_penalty
-                if self.log_reward_flag:
-                    self.reward[uav_index] -= temp_jit / self.reward_scale_log
-                    self.stats_temp_jitter_penalty += temp_jit / self.reward_scale_log
-                else:
+                prev = self.prev_util_mean[uav_index]
+                if np.isfinite(prev):
+                    temp_jit = abs(util - prev) * self.weight_temporal_jitter_penalty
+                    self.reward[uav_index] -= temp_jit
+                    self.stats_temp_jitter_penalty += temp_jit
+                self.prev_util_mean[uav_index] = util
+            else:
+                prev_mean = self.previous_fov_bitrate_mean[uav_index]
+                if prev_mean > 0:  # 0（初回や直前ストール）ならスキップ
+                    temp_jit = abs(current_bitrate_mean - prev_mean) * self.weight_temporal_jitter_penalty
                     self.reward[uav_index] -= temp_jit / self.reward_scale
                     self.stats_temp_jitter_penalty += temp_jit / self.reward_scale
-
-            # calculate spacial jitter penalty
-            space_jitter = spacial_jitter * self.weight_spacial_jitter_penalty
+                
+            # calculate spatial jitter penalty
             if self.log_reward_flag:
-                self.reward[uav_index] -= space_jitter / self.reward_scale_log
-                self.stats_space_jitter_penalty += space_jitter / self.reward_scale_log
+                eps = 1e-8
+                log_vals = np.log((fov_bitrates + eps) / (self.reference_bitrate + eps))
+                util_cv = log_vals.std() / (abs(log_vals.mean()) + eps) 
+                spc_jitter = util_cv * self.weight_spatial_jitter_penalty
+                self.reward[uav_index] -= spc_jitter
+                self.stats_space_jitter_penalty += spc_jitter
             else:
+                util_std = fov_bitrates.std()
+                space_jitter = util_std * self.weight_spatial_jitter_penalty
                 self.reward[uav_index] -= space_jitter / self.reward_scale
                 self.stats_space_jitter_penalty += space_jitter / self.reward_scale
-
+                
             self.previous_fov_bitrate_mean[uav_index] = current_bitrate_mean
 
         self.stats_transmission_rate += sum(stats_total_transmission_rate)
@@ -528,16 +483,18 @@ class CommunicationEnv(gym.Env):
                     self.uav_positions[i, 1] = 0.0
                     self.sweep_dir_up[i] = True
 
-        self._resample_K_factors()
+        # self._resample_K_factors()
         self._update_distances_angles()
 
         if self.shared_reward == True:
             reward_mean = np.mean(self.reward)
             self.reward = np.full_like(self.reward, reward_mean)
 
-        self.relay_actions = self.decide_relay_greedy_delta_with_power_cap(
-            S_eval=self.n_agent_subcarriers
-        )
+        # self.relay_actions = self.decide_relay_greedy_delta_with_power_cap(
+        #     S_eval=self.n_agent_subcarriers
+        # )
+        self.choose_single_relay_candidate(S_eval=self.n_agent_subcarriers, store=True)
+
 
         self.steps += 1    
         episode_finished = bool(self.steps >= self.episode_limit)
@@ -583,7 +540,10 @@ class CommunicationEnv(gym.Env):
         angles_rad = np.arctan2(delta_z, horiz_dist)
         self.angles_deg = np.degrees(angles_rad)                       # shape (n,n)
 
-    def _cap_db(self, mu_db: np.ndarray, sigma_db: np.ndarray, los_flag, K=6.0) -> np.ndarray:
+    def _cap_db(self, mu_db: np.ndarray, sigma_db: np.ndarray, los_flag, K=None) -> np.ndarray:
+        if los_flag and K is None:
+            raise ValueError("no K factor given")
+
         c      = np.log(10)/10
         sig_ln = c * sigma_db
         mu_ln  = np.log(10**(mu_db/10))
@@ -594,7 +554,7 @@ class CommunicationEnv(gym.Env):
         a       = np.exp(ln_term)  # shape(..., m)
 
         # フェージング別に期待値を計算
-        g = self._g_log1p_fading(a, los_flag, K=K)
+        g = self._g_log1p_fading(a, los_flag, K)
 
         # GH 重みで総和 → bit/s
         output = (self.sub_bandwidth/np.log(2)) \
@@ -647,7 +607,7 @@ class CommunicationEnv(gym.Env):
         pL = pL[np.arange(N), np.arange(N)]
 
         # ★ delta_db を使わず、1SC容量×S_eval
-        rL_1sc = np.array([self._cap_db(muL[i], sigL, True,  self.K_a2g_los_lin[i]) for i in range(N)])
+        rL_1sc = np.array([self._cap_db(muL[i], sigL, True,  self.K_factor_a2g_los) for i in range(N)])
         rN_1sc = self._cap_db(muN, sigN, False)
         r_1sc  = pL * rL_1sc + (1.0 - pL) * rN_1sc
         return S_eval * r_1sc
@@ -664,8 +624,8 @@ class CommunicationEnv(gym.Env):
         r1  = np.zeros((self.n_uavs, self.n_uavs))
         r2L = np.zeros((self.n_uavs, self.n_uavs))
         for i in range(self.n_uavs):
-            r1[i,:]  = self._cap_db(mu_a2a[i,:],  sig_a2a[i,:],  True,  self.K_a2a_los_lin[i])
-            r2L[i,:] = self._cap_db(mu_a2g_L[i,:], sig_a2g_L[i,:], True,  self.K_a2g_los_lin[i])
+            r1[i,:]  = self._cap_db(mu_a2a[i,:],  sig_a2a[i,:],  True,  self.K_factor_a2a_los)
+            r2L[i,:] = self._cap_db(mu_a2g_L[i,:], sig_a2g_L[i,:], True,  self.K_factor_a2g_los)
         r2N = self._cap_db(mu_a2g_N, sig_a2g_N, False)
         r2  = p_los * r2L + (1.0 - p_los) * r2N
 
@@ -694,11 +654,7 @@ class CommunicationEnv(gym.Env):
         actions = np.zeros(self.n_uavs, dtype=int)
         actions[C_rl > C_dir] = 1
         return actions
-
-
-    def _sc_cap_per_tx(self) -> int:
-        """EIRP上限から同時SC本数の整数上限を算出。"""
-        return int(np.floor((self.power_limit_w + self.power_cap_epsilon) / float(self.tx_power_per_sc)))
+    
 
     def decide_relay_greedy_delta_with_power_cap(self, S_eval=None):
         """
@@ -742,12 +698,11 @@ class CommunicationEnv(gym.Env):
 
         return actions
 
-
     def _sample_rayleigh_power(self):
         # |h|^2 ~ Exp(1)
         return np.random.exponential()
 
-    def _sample_rician_power(self, K=6.0):
+    def _sample_rician_power(self, K):
         # Rician K-factor
         s = np.sqrt(K/(K+1))
         sigma = np.sqrt(1/(2*(K+1)))
@@ -755,7 +710,7 @@ class CommunicationEnv(gym.Env):
         Q = np.random.normal(0.0, sigma)
         return I*I + Q*Q
 
-    def _g_log1p_fading(self, a, los=True, K=6.0):
+    def _g_log1p_fading(self, a, los, K):
         a = np.asarray(a, dtype=np.float64)
 
         if not los:
@@ -796,10 +751,7 @@ class CommunicationEnv(gym.Env):
         # フェージング
         is_a2a = (send_position[2] >= self.z_UAV_low) and (receive_position[2] >= self.z_UAV_low)
         if los_flag:
-            if tx_index is not None:
-                K_lin = float(self.K_a2a_los_lin[tx_index]) if is_a2a else float(self.K_a2g_los_lin[tx_index])
-            else:
-                K_lin = 6.0
+            K_lin = self.K_factor_a2a_los if is_a2a else self.K_factor_a2g_los
             fading_gain = self._sample_rician_power(K_lin)
         else:
             fading_gain = self._sample_rayleigh_power()
@@ -889,30 +841,20 @@ class CommunicationEnv(gym.Env):
 
         r1  = np.zeros((N,N)); r2L = np.zeros((N,N))
         for i in range(N):
-            r1[i,:]  = self._cap_db(mu_a2a[i,:],  sig_a2a[i,:],  True,  self.K_a2a_los_lin[i])
-            r2L[i,:] = self._cap_db(mu_a2g_L[i,:], sig_a2g_L[i,:], True,  self.K_a2g_los_lin[i])
+            r1[i,:]  = self._cap_db(mu_a2a[i,:],  sig_a2a[i,:],  True,  self.K_factor_a2a_los)
+            r2L[i,:] = self._cap_db(mu_a2g_L[i,:], sig_a2g_L[i,:], True,  self.K_factor_a2g_los)
         r2N = self._cap_db(mu_a2g_N, sig_a2g_N, False)
         r2  = p_los * r2L + (1.0 - p_los) * r2N
         np.fill_diagonal(r1, 0.0); np.fill_diagonal(r2, 0.0)
 
-        # 直通の1SC容量（i==j）
         d_dir = np.linalg.norm(self.uav_positions - self.pilot_positions, axis=1)
         d_dir = np.maximum(d_dir, 1.0)
-        c0 = 20*np.log10(self.f_c) + 20*np.log10(4*np.pi / self.c_0)
-        k_db_1sc = 10*np.log10(self.tx_power_per_sc / (self.noise_power * self.sub_bandwidth))
-        pl_det_dir = 20*np.log10(d_dir) + c0
-        mu_dirL = k_db_1sc - pl_det_dir - self.mean_eta_los
-        mu_dirN = k_db_1sc - pl_det_dir - self.mean_eta_nlos
+
         if not hasattr(self, "_calc_los_prob_vec"):
             self._build_los_vectorizer()
         Dmat = np.linalg.norm(self.pilot_positions[None,:,:] - self.uav_positions[:,None,:], axis=-1)
         pL_dir = self._calc_los_prob_vec(self.uav_positions, self.pilot_positions, Dmat)
         pL_dir = pL_dir[np.arange(N), np.arange(N)]
-        rdir_1sc = np.array([
-            pL_dir[i]*self._cap_db(mu_dirL[i], np.sqrt(self.variance_eta_los), True,  self.K_a2g_los_lin[i])
-        + (1.0-pL_dir[i])*self._cap_db(mu_dirN[i], np.sqrt(self.variance_eta_nlos), False)
-        for i in range(N)
-        ])
 
         # 各フローの割当
         for j in range(N):
@@ -1044,15 +986,15 @@ class CommunicationEnv(gym.Env):
         return in_mask, out_mask
 
 
-    def generate_fov_matrix(self, h_direction, v_direction):
+    def generate_fov_matrix(self):
         h_std = np.sqrt(self.h_var)
-        phi_p = np.random.normal(h_direction, h_std)
+        phi_p = np.random.normal(0, h_std)
         
         if np.random.rand() < self.p_v:
-            theta_p = v_direction
+            theta_p = 0
         else:
             v_std = np.sqrt(self.v_var)
-            theta_p = np.random.normal(v_direction - self.v_mean, v_std)
+            theta_p = np.random.normal(-self.v_mean, v_std)
 
         degree_h = (np.pi + phi_p) / (2 * np.pi)
         degree_v = (np.pi / 2 - theta_p) / np.pi
@@ -1073,12 +1015,11 @@ class CommunicationEnv(gym.Env):
     def _get_obs_agent(self, agent_number):
         obs = []
 
-
         # 自分（agent）との距離・角度        
         obs.extend([
             self.p2u_distance[agent_number][agent_number] / self.scale_distance,
-            self.angles_deg   [agent_number][agent_number] / self.scale_degree,
-            float(self.relay_actions[agent_number]) 
+            self.angles_deg  [agent_number][agent_number] / self.scale_degree,
+            # float(self.relay_actions[agent_number]) 
         ])
         # リレー候補 UAV との各種指標
         for relay_uav in self.relay_uav_candidate[agent_number]:
@@ -1087,15 +1028,18 @@ class CommunicationEnv(gym.Env):
                 self.u2u_distance[agent_number][relay_uav] / self.scale_distance,
                 self.angles_deg  [agent_number][relay_uav] / self.scale_degree
             ])
-        if not self.part_flag:
-        
-            # pilot(i) の (x, y)
-            pilot_xy = (self.pilot_positions[:, :2] / self.scale_distance).reshape(-1)
-            # UAV の (x, y, z) をフラット化
-            uav_xyz = (self.uav_positions / self.scale_distance).reshape(-1)
-
-            obs.extend(pilot_xy.tolist())
-            obs.extend(uav_xyz.tolist())            
+        val = self.prev_util_mean[agent_number]
+        if val is None:
+            val = 0.0
+        else:
+            try:
+                # NaN を 0 に置換、その他はそのまま float 化
+                val = float(np.nan_to_num(val, nan=0.0))
+            except Exception:
+                # 想定外の型が来たときの保険
+                val = 0.0
+        obs.append(val)
+          
 
         return obs
 
@@ -1113,8 +1057,7 @@ class CommunicationEnv(gym.Env):
 
     def _get_share_obs_size(self):
         share_obs_dim = 3 + 3 * self.n_relay_uav_candidate
-        if not self.part_flag:
-            share_obs_dim += 5 * self.n_uavs
+
         return share_obs_dim * self.n_uavs
         
     def get_stats(self):
@@ -1132,48 +1075,26 @@ class CommunicationEnv(gym.Env):
                 - self.stats_stall_penalty
                 )
             qoe = qoe_sum / self.episode_limit / self.n_uavs
-            return qoe
-                
-        avg_sc = (self.sc_use_sum_per_agent / max(1, self.steps)).tolist()
-
-        def pxx_from_hist(hist_row, p=0.95):
-            total = hist_row.sum()
-            if total <= 0:
-                return 0
-            cum = 0
-            for s, c in enumerate(hist_row):
-                cum += c
-                if cum / total >= p:
-                    return s
-            return len(hist_row) - 1
-
-        sc_p95 = [pxx_from_hist(self.sc_use_hist_per_agent[i], p=0.95) for i in range(self.n_uavs)]
+            return qoe                
 
         return {
             "relay_count"               : normalize_episode(self.n_relay_stats),
             "transmission_rate"         : normalize(self.stats_transmission_rate),
             "quality_in"                : normalize(self.stats_in_quality),
+            "quality_out"               : normalize(self.stats_out_quality),
+            "quality_out_action"        : normalize(self.stats_out_action),
+            "in_out_same"               : normalize(self.stats_in_out_same),
             "width_horizon"             : normalize(self.stats_horizon_action),
             "width_upper"               : normalize(self.stats_upper_action),
             "width_lower"               : normalize(self.stats_lower_action),
             "sent_completion_count"     : normalize_episode(self.stats_n_sent_tiles),
             "bitrate_reward"            : normalize(self.stats_bitrate_reward),
-            "spacial_jitter_penalty"    : normalize(self.stats_space_jitter_penalty),
+            "spatial_jitter_penalty"    : normalize(self.stats_space_jitter_penalty),
             "temporal_jitter_penalty"   : normalize(self.stats_temp_jitter_penalty),
+            "stall_penalty"             : normalize(self.stats_stall_penalty),
             "QoE"                       : compute_qoe(),
             "env"                       : self.env_change,
             "steps"                     : self.steps,
-            "sc_max_per_agent"          : self.sc_use_max_per_agent.tolist(),
-            "sc_max_global"             : int(self.sc_use_max_global),
-            "sc_avg_per_agent"          : avg_sc,
-            "sc_p95_per_agent"          : sc_p95,
-            "sc_hist_global"            : self.sc_use_hist.tolist(),  # 必要なら可視化で使う
-            "pwr_max_w_per_agent"       : self.sc_power_max_w_per_agent.tolist(),
-            "pwr_max_global_w"          : float(self.sc_power_max_global_w),
-            "power_violation_steps"     : int(self.sc_violation_steps),
-            "power_violation_count_per_agent"   : self.sc_violation_count.tolist(),
-            "power_limit_w"             : float(self.power_limit_w),
-            "tx_power_per_sc_w"         : float(self.tx_power_per_sc),
             }
 
     def render(self):
