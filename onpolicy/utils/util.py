@@ -32,6 +32,22 @@ def update_linear_schedule(optimizer, epoch, total_num_epochs, initial_lr):
     for param_group in optimizer.param_groups:
         param_group['lr'] = lr
 
+def update_cosine_schedule(optimizer,
+                           epoch: int,
+                           total_num_epochs: int,
+                           lr_start: float,
+                           lr_end: float):
+    if total_num_epochs <= 1:
+        s = 1.0
+    else:
+        s = epoch / float(total_num_epochs - 1)
+        s = min(max(s, 0.0), 1.0)
+
+    lr = lr_end + 0.5 * (lr_start - lr_end) * (1.0 + math.cos(math.pi * s))
+
+    for param_group in optimizer.param_groups:
+        param_group["lr"] = lr
+        
 def huber_loss(e, d):
     a = (abs(e) <= d).float()
     b = (abs(e) > d).float()

@@ -1,6 +1,7 @@
 import torch
 from onpolicy.algorithms.r_mappo.algorithm.r_actor_critic import R_Actor, R_Critic
 from onpolicy.utils.util import update_linear_schedule
+from onpolicy.utils.util import update_cosine_schedule
 
 
 class R_MAPPOPolicy:
@@ -17,7 +18,13 @@ class R_MAPPOPolicy:
     def __init__(self, args, obs_space, cent_obs_space, act_space, device=torch.device("cpu")):
         self.device = device
         self.lr = args.lr
+        self.lr_end = args.lr_end
         self.critic_lr = args.critic_lr
+        self.critic_lr_end = args.critic_lr_end
+
+        self.use_linear_lr_decay = args.use_linear_lr_decay
+        self.use_cosine_lr_decay = args.use_cosine_lr_decay
+
         self.opti_eps = args.opti_eps
         self.weight_decay = args.weight_decay
 
@@ -42,8 +49,35 @@ class R_MAPPOPolicy:
         :param episode: (int) current training episode.
         :param episodes: (int) total number of training episodes.
         """
-        update_linear_schedule(self.actor_optimizer, episode, episodes, self.lr)
-        update_linear_schedule(self.critic_optimizer, episode, episodes, self.critic_lr)
+        if self.use_cosine_lr_decay:
+            # cosine: lr_start -> lr_end
+            update_cosine_schedule(
+                self.actor_optimizer,
+                episode,
+                episodes,
+                self.lr,
+                self.lr_end
+            )
+            update_cosine_schedule(
+                self.critic_optimizer,
+                episode,
+                episodes,
+                self.critic_lr,
+                self.critic_lr_end
+            )
+        elif self.use_linear_lr_decay:
+            update_linear_schedule(
+                self.actor_optimizer,
+                episode,
+                episodes,
+                self.lr
+            )
+            update_linear_schedule(
+                self.critic_optimizer,
+                episode,
+                episodes,
+                self.critic_lr
+            )
 
     def get_actions(self, cent_obs, obs, rnn_states_actor, rnn_states_critic, masks, available_actions=None,
                     deterministic=False):

@@ -69,8 +69,8 @@ class UAVStreamEnv(gym.Env):
 
         # self.bitrate_for_video_quality = [1028, 2497, 3748, 4940, 6208]  # 各品質レベルに対するタイルのビットレート，35, 40, 45, 50QP
         # [0, 0.44, 0.82, 1.17, 1.49], [4.62]
-        self.bitrate_profile = args.bitrate_profile
-        self.bitrate_for_video_quality = self._select_bitrate_array(self.bitrate_profile)
+        self.scenario_name = args.scenario_name
+        self.bitrate_for_video_quality = self._select_bitrate_array(self.scenario_name)
         
         self.h_mean = 0
         self.v_mean = -np.pi/180*30

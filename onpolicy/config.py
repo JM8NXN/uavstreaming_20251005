@@ -160,14 +160,14 @@ def get_config():
     parser.add_argument("--algorithm_name", type=str,
                         default='mappo', choices=["rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec"])
 
-    parser.add_argument("--experiment_name", type=str, default="check", help="an identifier to distinguish different experiment.")
+    parser.add_argument("--experiment_name", type=str, default="proposal", help="an identifier to distinguish different experiment.")
     parser.add_argument("--seed", type=int, default=1, help="Random seed for numpy/torch")
     parser.add_argument("--cuda", action='store_false', default=True, help="by default True, will use GPU to train; or else will use CPU;")
     parser.add_argument("--cuda_deterministic",
                         action='store_false', default=True, help="by default, make sure random seed effective. if set, bypass such function.")
     parser.add_argument("--n_training_threads", type=int,
                         default=1, help="Number of torch threads for training")
-    parser.add_argument("--n_rollout_threads", type=int, default=32,
+    parser.add_argument("--n_rollout_threads", type=int, default=48,
                         help="Number of parallel envs for training rollouts")
     parser.add_argument("--n_eval_rollout_threads", type=int, default=1,
                         help="Number of parallel envs for evaluating rollouts")
@@ -179,8 +179,9 @@ def get_config():
     parser.add_argument("--use_wandb", action='store_false', default=True, help="[for wandb usage], by default True, will log date to wandb server. or else will use tensorboard to log data.")
 
     # env parameters
+
+    parser.add_argument("--env_name", type=str, default='uavstreaming', help="specify the name of environment")
     parser.add_argument("--movement_mode", type=str, default='shuffle', help="specify the name of scenario")
-    parser.add_argument("--env_name", type=str, default='proposal', help="specify the name of environment")
     parser.add_argument("--use_obs_instead_of_state", action='store_true',
                         default=False, help="Whether to use global state or concatenated obs")
 
@@ -201,6 +202,10 @@ def get_config():
                         help="Dimension of hidden layers for actor/critic networks") 
     parser.add_argument("--layer_N", type=int, default=1,
                         help="Number of layers for actor/critic networks")
+    parser.add_argument("--actor_layer_N", type=int, default=1,
+                        help="Number of layers for actor networks")
+    parser.add_argument("--critic_layer_N", type=int, default=1,
+                        help="Number of layers for critic networks")
     parser.add_argument("--use_ReLU", action='store_false',
                         default=True, help="Whether to use ReLU")
     parser.add_argument("--use_popart", action='store_true', default=False, help="by default False, use PopArt to normalize rewards.")
@@ -222,10 +227,14 @@ def get_config():
                         help="Time length of chunks used to train a recurrent_policy")
 
     # optimizer parameters
-    parser.add_argument("--lr", type=float, default=5e-4,
+    parser.add_argument("--lr", type=float, default=1.5e-3,
                         help='learning rate (default: 5e-4)')
+    parser.add_argument("--lr_end", type=float, default=3.0e-4,
+                        help="minimum learning rate after decay")
     parser.add_argument("--critic_lr", type=float, default=5e-4,
                         help='critic learning rate (default: 5e-4)')
+    parser.add_argument("--critic_lr_end", type=float, default=5e-5,
+                        help="minimum critic learning rate after decay")
     parser.add_argument("--opti_eps", type=float, default=1e-5,
                         help='RMSprop optimizer epsilon (default: 1e-5)')
     parser.add_argument("--weight_decay", type=float, default=0)
@@ -251,9 +260,10 @@ def get_config():
                         help='entropy term coefficient (default: 0.01)')
     parser.add_argument("--entropy_coef_start", type=float, default=0.03)
     parser.add_argument("--entropy_coef_end",   type=float, default=0.005)
+    parser.add_argument("--entropy_steps_end",   type=float, default=4.5e6)
     parser.add_argument("--use_linear_entropy_decay", action="store_true")    
     parser.add_argument("--value_loss_coef", type=float,
-                        default=1, help='value loss coefficient (default: 0.5)')
+                        default=0.5, help='value loss coefficient (default: 0.5)')
     parser.add_argument("--use_max_grad_norm",
                         action='store_false', default=True, help="by default, use max norm of gradients. If set, do not use.")
     parser.add_argument("--max_grad_norm", type=float, default=10.0,
@@ -276,6 +286,8 @@ def get_config():
     # run parameters
     parser.add_argument("--use_linear_lr_decay", action='store_true',
                         default=False, help='use a linear schedule on the learning rate')
+    parser.add_argument("--use_cosine_lr_decay", action='store_true',
+                        default=False, help='use a cosine schedule on the learning rate')
     # save parameters
     parser.add_argument("--save_interval", type=int, default=1, help="time duration between contiunous twice models saving.")
 
@@ -308,20 +320,29 @@ def get_config():
     parser.add_argument("--train_maps", type=str, nargs='+', default=None)
     parser.add_argument("--eval_maps", type=str, nargs='+', default=None)
 
-    # uav streaming parameters
 
-    parser.add_argument("--use_linear_utility", action="store_true",
-        help="use linear utility instead of logarithmic (default).")
-    parser.add_argument("--carrier_frequency", type=float, default=2.4e9,
+    parser.add_argument("--eval_only", action='store_true', default=False,
+        help="Evaluate pretrained model at --model_dir for --eval_episodes episodes and exit (no training).")
+
+    # uav streaming parameters
+    parser.add_argument("--carrier_frequency", type=float, default=2.0e9,
+        help="the carrier frequency.")
+    parser.add_argument("--min_rate_margin", type=float, default=5.0,
         help="the carrier frequency.")
     parser.add_argument("--bitrate_profile", type=str, default="chicago",
-        help="the bitrate profile.")
-    parser.add_argument("--weight_temp_jitter", type=float, default=0.2,
+        choices=["chicago", "miami"], help="the bitrate profile.")
+    # parser.add_argument("--hotspot_pattern_mode", type=str, default="mix",
+    #     choices=["es", "ts", "mix"], help="the movement pattern of UAV.")
+    parser.add_argument("--weight_space_jitter", type=float, default=1.0,
+        help="the weight of spacial jitter penalty.")
+    parser.add_argument("--weight_short_temp_jit", type=float, default=0,
         help="the weight of temporal jitter penalty.")
-    parser.add_argument("--weight_space_jitter", type=float, default=0.2,
+    parser.add_argument("--weight_peak_drop", type=float, default=2.0,
         help="the weight of spacial jitter penalty.")
     parser.add_argument("--stall_penalty", type=float, default=10.0,
         help="the video stall penalty.")
+    parser.add_argument("--qp_penalty", type=float, default=1.0,
+        help="if qp_in is lower than qp_out, penalty imposed.")
     parser.add_argument("--area_side", type=float, default=1000.0,
         help="the side length of the SAR region.")
     

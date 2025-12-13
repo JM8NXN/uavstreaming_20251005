@@ -128,6 +128,10 @@ class R_MAPPO():
         # actor update
         imp_weights = torch.exp(action_log_probs - old_action_log_probs_batch)
 
+        with torch.no_grad():
+            approx_kl = (old_action_log_probs_batch - action_log_probs).mean()
+            clipfrac = ((imp_weights - 1.0).abs() > self.clip_param).float().mean()
+
         surr1 = imp_weights * adv_targ
         surr2 = torch.clamp(imp_weights, 1.0 - self.clip_param, 1.0 + self.clip_param) * adv_targ
 
@@ -166,8 +170,8 @@ class R_MAPPO():
 
         self.policy.critic_optimizer.step()
 
-        return value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights
-
+        # return value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights
+        return value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights, approx_kl, clipfrac
     def train(self, buffer, update_actor=True):
         """
         Perform a training update using minibatch GD.
@@ -186,15 +190,17 @@ class R_MAPPO():
         std_advantages = np.nanstd(advantages_copy)
         advantages = (advantages - mean_advantages) / (std_advantages + 1e-5)
         
-
-        train_info = {}
-
-        train_info['value_loss'] = 0
-        train_info['policy_loss'] = 0
-        train_info['dist_entropy'] = 0
-        train_info['actor_grad_norm'] = 0
-        train_info['critic_grad_norm'] = 0
-        train_info['ratio'] = 0
+        train_info = {
+            'value_loss': 0.0,
+            'policy_loss': 0.0,
+            'dist_entropy': 0.0,
+            'actor_grad_norm': 0.0,
+            'critic_grad_norm': 0.0,
+            'ratio': 0.0,
+            'ratio_std': 0.0,
+            'approx_kl': 0.0,
+            'clipfrac': 0.0,
+        }
 
         for _ in range(self.ppo_epoch):
             if self._use_recurrent_policy:
@@ -206,15 +212,19 @@ class R_MAPPO():
 
             for sample in data_generator:
 
-                value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights \
+                value_loss, critic_grad_norm, policy_loss, dist_entropy, \
+                actor_grad_norm, imp_weights, approx_kl, clipfrac \
                     = self.ppo_update(sample, update_actor)
 
-                train_info['value_loss'] += value_loss.item()
-                train_info['policy_loss'] += policy_loss.item()
-                train_info['dist_entropy'] += dist_entropy.item()
-                train_info['actor_grad_norm'] += actor_grad_norm
-                train_info['critic_grad_norm'] += critic_grad_norm
-                train_info['ratio'] += imp_weights.mean()
+                train_info['value_loss']        += value_loss.item()
+                train_info['policy_loss']       += policy_loss.item()
+                train_info['dist_entropy']      += dist_entropy.item()
+                train_info['actor_grad_norm']   += actor_grad_norm
+                train_info['critic_grad_norm']  += critic_grad_norm
+                train_info['ratio']             += imp_weights.mean()
+                train_info['ratio_std']         += imp_weights.std().item()
+                train_info['approx_kl']         += approx_kl.item()
+                train_info['clipfrac']          += clipfrac.item()
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 

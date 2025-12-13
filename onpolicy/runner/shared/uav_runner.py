@@ -19,7 +19,11 @@ class UAVRunner(Runner):
                              if hasattr(self.all_args, "entropy_coef_start") else self.trainer.entropy_coef
         self.entropy_end   = self.all_args.entropy_coef_end \
                              if hasattr(self.all_args, "entropy_coef_end")   else self.trainer.entropy_coef
+        self.entropy_steps_end = getattr(self.all_args, "entropy_steps_end", None)
         self.use_entropy_decay = getattr(self.all_args, "use_linear_entropy_decay", False)
+
+        if self.entropy_steps_end > self.num_env_steps:
+            raise ValueError("entropy_steps_end should be smaller than num_env_steps")
 
     def run(self):
         self.warmup()   
@@ -28,16 +32,17 @@ class UAVRunner(Runner):
         episodes = int(self.num_env_steps) // self.episode_length // self.n_rollout_threads
 
         for episode in range(episodes):
-            if self.use_linear_lr_decay:
+            if self.use_linear_lr_decay or self.use_cosine_lr_decay:
                 self.trainer.policy.lr_decay(episode, episodes)
 
             if self.use_entropy_decay:
                 # frac = episode / float(episodes)            # 0→1
                 # new_coef = self.entropy_start + frac * (self.entropy_end - self.entropy_start)
                 total_num_steps = episode * self.episode_length * self.n_rollout_threads
-                half_steps = 0.5 * self.num_env_steps
-                frac = min(total_num_steps / half_steps, 1.0)          # 0→1 で固定
-                new_coef = self.entropy_start + frac * (self.entropy_end - self.entropy_start)
+                # half_steps = 0.5 * self.num_env_steps
+                frac = (self.entropy_end - self.entropy_start) / self.entropy_steps_end
+                steps_elapsed = min(total_num_steps, self.entropy_steps_end)
+                new_coef = self.entropy_start + frac * steps_elapsed
                 self.trainer.entropy_coef = new_coef
                 if self.use_wandb:
                     wandb.log({"entropy_coef": new_coef},
@@ -148,6 +153,8 @@ class UAVRunner(Runner):
             actions_env = actions
         elif self.envs.action_space[0].__class__.__name__ == 'Discrete':
             actions_env = np.squeeze(np.eye(self.envs.action_space[0].n)[actions], 2)
+        elif self.envs.action_space[0].__class__.__name__ == 'Box':
+            actions_env = np.clip(actions,  self.envs.action_space[0].low,  self.envs.action_space[0].high).astype(np.float32, copy=False)
         else:
             raise NotImplementedError
 
@@ -211,6 +218,10 @@ class UAVRunner(Runner):
                 elif self.eval_envs.action_space[0].__class__.__name__ == 'Discrete':
                     eval_actions_env = np.squeeze(
                         np.eye(self.eval_envs.action_space[0].n)[eval_actions], 2)
+                elif self.envs.action_space[0].__class__.__name__ == 'Box':
+                    eval_actions_env = np.clip(
+                        eval_actions, self.envs.action_space[0].low, self.envs.action_space[0].high
+                        ).astype(np.float32, copy=False)
                 else:
                     raise NotImplementedError
 
@@ -286,6 +297,10 @@ class UAVRunner(Runner):
                     actions_env = actions
                 elif envs.action_space[0].__class__.__name__ == 'Discrete':
                     actions_env = np.squeeze(np.eye(envs.action_space[0].n)[actions], 2)
+                elif self.envs.action_space[0].__class__.__name__ == 'Box':
+                    actions_env = np.clip(
+                        actions, envs.action_space[0].low, envs.action_space[0].high
+                        ).astype(np.float32, copy=False)
                 else:
                     raise NotImplementedError
 

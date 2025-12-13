@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # 対象の環境と移動モード
-env="no_region"
+env="non-tile-split"
 # movement_mode="shuffle"
 movement_mode="sweep"
 

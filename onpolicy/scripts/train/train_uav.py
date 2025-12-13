@@ -13,21 +13,29 @@ import torch
 from onpolicy.config import get_config
 from onpolicy.envs.uav.env_proposal import UAVStreamEnv
 from onpolicy.envs.uav.env_nonrelay import UAVStreamNonRelayEnv
-from onpolicy.envs.uav.env_noregion import UAVStreamNoRegionEnv
+from onpolicy.envs.uav.env_nontilesplit import UAVStreamNonTileSplitEnv
+from onpolicy.envs.uav.env_eq_div_rb import UAVStreamEqualDivisionRBEnv
+from onpolicy.envs.uav.env_max_rate import UAVStreamMaxRateEnv
+from onpolicy.envs.uav.env_continuous import UAVStreamContEnv
+from onpolicy.envs.uav.env_test import UAVStreamTestEnv
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
 """Train script for UAVs."""
 
-ENV_NAME_TABLE = {
+METHOD_TABLE = {
     "proposal": UAVStreamEnv,
-    "non_relay": UAVStreamNonRelayEnv,
-    "no_region": UAVStreamNoRegionEnv
+    "eq-div-rb": UAVStreamEqualDivisionRBEnv,
+    "max-rate" : UAVStreamMaxRateEnv,
+    "non-relay": UAVStreamNonRelayEnv,
+    "non-tile-split": UAVStreamNonTileSplitEnv,
+    "continuous": UAVStreamContEnv,
+    "test": UAVStreamTestEnv
 }
 
 def make_train_env(all_args):
     def get_env_fn(rank):
         def init_env():
-            EnvCls = ENV_NAME_TABLE[all_args.env_name]
+            EnvCls = METHOD_TABLE[all_args.experiment_name]
             env = EnvCls(all_args)
             env.seed(all_args.seed + rank * 1000)
             return env
@@ -41,7 +49,7 @@ def make_train_env(all_args):
 def make_eval_env(all_args):
     def get_env_fn(rank):
         def init_env():
-            EnvCls = ENV_NAME_TABLE[all_args.env_name]
+            EnvCls = METHOD_TABLE[all_args.experiment_name]
             env = EnvCls(all_args)
             env.seed(all_args.seed * 50000 + rank * 10000)
             return env
@@ -56,10 +64,9 @@ def make_eval_env(all_args):
 
 def parse_args(args, parser):
     parser.add_argument('--scenario_name', type=str,
-                        default='simple_spread', help="Which scenario to run on")
-    parser.add_argument("--num_landmarks", type=int, default=3)
+                        default='chicago', help="Which scenario to run on")
     parser.add_argument('--num_agents', type=int,
-                        default=2, help="number of players")
+                        default=5, help="number of players")
 
     all_args = parser.parse_known_args(args)[0]
 
@@ -106,10 +113,20 @@ def main(args):
         device = torch.device("cpu")
         torch.set_num_threads(all_args.n_training_threads)
 
+
+    penalty_tag = (
+        f"wstj{str(all_args.weight_short_temp_jit).replace('.', 'p')}-"
+        f"wpd{str(all_args.weight_peak_drop).replace('.', 'p')}-"
+        f"wsj{str(all_args.weight_space_jitter).replace('.', 'p')}-"
+        f"stall{str(all_args.stall_penalty).replace('.', 'p')}"
+    )
+    job_type = "evaluation" if all_args.eval_only else "training"
+
     # run dir
     run_dir = Path(os.path.split(os.path.dirname(os.path.abspath(__file__)))[0] + "/results") \
-            / all_args.env_name / all_args.scenario_name / all_args.env_name \
-            / all_args.algorithm_name / all_args.movement_mode / all_args.experiment_name
+            / all_args.env_name / all_args.algorithm_name / all_args.scenario_name \
+            / all_args.movement_mode / f"agents-{all_args.num_agents}" / penalty_tag \
+            / all_args.experiment_name / job_type
     if not run_dir.exists():
         os.makedirs(str(run_dir))
 
@@ -119,32 +136,41 @@ def main(args):
         
         # name にアルゴリズム名やシードと一緒にタイムスタンプも付与
         run_name = (
-            f"{all_args.algorithm_name}_"
             f"{all_args.env_name}_"
+            f"{all_args.algorithm_name}_"
+            f"{all_args.scenario_name}_"
             f"{all_args.movement_mode}_"
+            f"{all_args.num_agents}agents_"
+            f"{penalty_tag}_"
             f"{all_args.experiment_name}_"
+            f"{job_type}_"
             f"seed{all_args.seed}_"
             f"{now}"
         )
-        penalty_tag = (
-            f"wtj{all_args.weight_temp_jitter:g}-"
-            f"wsj{all_args.weight_space_jitter:g}-"
-            f"stall{all_args.stall_penalty:g}"
-        )
+        project_name = all_args.env_name if job_type == "training" else f"{all_args.env_name}_eval"
         run = wandb.init(config=all_args,
-                         project=all_args.env_name,
+                         project=project_name,
                          entity=all_args.user_name,
                          notes=socket.gethostname(),
                          name=run_name,
                          group=(
-                            f"{all_args.scenario_name}-"
-                            f"{all_args.env_name}-"
-                            f"{all_args.bitrate_profile}-"
-                            f"{all_args.movement_mode}-"
-                            f"{penalty_tag}"
+                            # f"{all_args.scenario_name}-"
+                            # f"{job_type}-"
+                            # f"{all_args.env_name}-"
+                            # f"{all_args.scenario_name}-"
+                            # f"{all_args.movement_mode}-"
+                            # f"{penalty_tag}"
+                            f"{all_args.env_name}_"
+                            f"{all_args.algorithm_name}_"
+                            f"{all_args.scenario_name}_"
+                            f"{all_args.movement_mode}_"
+                            f"{all_args.num_agents}agents_"
+                            f"{penalty_tag}_"
+                            f"{all_args.experiment_name}_"
+                            f"{job_type}"
                          ),
                          dir=str(run_dir),
-                         job_type="training",
+                         job_type=job_type,
                          reinit=True)
                          
     else:
@@ -160,10 +186,7 @@ def main(args):
         if not run_dir.exists():
             os.makedirs(str(run_dir))
 
-    setproctitle.setproctitle(
-        f"{all_args.algorithm_name}-{all_args.env_name}-{all_args.env_name}-"
-        f"{all_args.experiment_name}@{all_args.user_name}"
-    )
+    setproctitle.setproctitle(run_name + f"@{all_args.user_name}")
 
     # seed
     torch.manual_seed(all_args.seed)
@@ -193,7 +216,15 @@ def main(args):
     runner = Runner(config)
     runner.gif_dir = Path(run_dir)              # 例: results/.../runX
     os.makedirs(runner.gif_dir, exist_ok=True)
-    runner.run()
+
+
+    if all_args.eval_only:
+        assert all_args.model_dir is not None, "No --model_dir given"
+        print(f"[eval_only] Load from: {all_args.model_dir}")
+        print(f"[eval_only] Episodes:  {all_args.eval_episodes}  |  Threads: {all_args.n_eval_rollout_threads}")
+        runner.eval(total_num_steps=0)
+    else:
+        runner.run()
 
     if all_args.use_render:
         runner.render()
