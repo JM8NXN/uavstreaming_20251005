@@ -83,8 +83,8 @@ class UAVStreamNonRelayEnv(gym.Env):
         self._in_base_right = 22
 
         self.weight_utility_reward = 1.0
-        self.weight_temporal_jitter_penalty = args.weight_temp_jitter
-        self.weight_spatial_jitter_penalty = args.weight_space_jitter
+        self.weight_temporal_jitter_penalty = args.weight_temp_jit
+        self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.stall_penalty = args.stall_penalty
         self.shared_reward = False
         self.steps = 0

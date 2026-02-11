@@ -260,7 +260,7 @@ def get_config():
                         help='entropy term coefficient (default: 0.01)')
     parser.add_argument("--entropy_coef_start", type=float, default=0.03)
     parser.add_argument("--entropy_coef_end",   type=float, default=0.005)
-    parser.add_argument("--entropy_steps_end",   type=float, default=4.5e6)
+    parser.add_argument("--entropy_steps_end",   type=float, default=5e6)
     parser.add_argument("--use_linear_entropy_decay", action="store_true")    
     parser.add_argument("--value_loss_coef", type=float,
                         default=0.5, help='value loss coefficient (default: 0.5)')
@@ -327,15 +327,17 @@ def get_config():
     # uav streaming parameters
     parser.add_argument("--carrier_frequency", type=float, default=2.0e9,
         help="the carrier frequency.")
+    parser.add_argument("--total_bandwidth", type=float, default=9.0e6,
+        help="the total bandwidth.")
     parser.add_argument("--min_rate_margin", type=float, default=5.0,
         help="the carrier frequency.")
     parser.add_argument("--bitrate_profile", type=str, default="chicago",
         choices=["chicago", "miami"], help="the bitrate profile.")
     # parser.add_argument("--hotspot_pattern_mode", type=str, default="mix",
     #     choices=["es", "ts", "mix"], help="the movement pattern of UAV.")
-    parser.add_argument("--weight_space_jitter", type=float, default=1.0,
+    parser.add_argument("--weight_space_jit", type=float, default=1.0,
         help="the weight of spacial jitter penalty.")
-    parser.add_argument("--weight_short_temp_jit", type=float, default=0,
+    parser.add_argument("--weight_temp_jit", type=float, default=1.0,
         help="the weight of temporal jitter penalty.")
     parser.add_argument("--weight_peak_drop", type=float, default=2.0,
         help="the weight of spacial jitter penalty.")
@@ -345,6 +347,8 @@ def get_config():
         help="if qp_in is lower than qp_out, penalty imposed.")
     parser.add_argument("--area_side", type=float, default=1000.0,
         help="the side length of the SAR region.")
+    parser.add_argument("--uav_speed_mps", type=float, default=5.0,
+        help="UAV displacement per step.")
     
     
     return parser

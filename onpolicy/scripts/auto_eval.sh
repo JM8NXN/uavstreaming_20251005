@@ -17,15 +17,15 @@ seed=10000
 
 # 学習時に使った重み・プロファイル（ログのサブディレクトリにも反映されている想定）
 bitrate_profile="chicago"
-weight_space_jitter="0.1"
-weight_temp_jitter="0.1"
+weight_space_jit="0.1"
+weight_temp_jit="0.1"
 
 # ======= 評価の並列と本数（マシンに合わせて調整OK） =======
 threads="${1:-48}"          # 第1引数: n_eval_rollout_threads（デフォルト48）
 episodes="${2:-4992}"       # 第2引数: eval_episodes（48の倍数を推奨）
 
 # ======= 走査する W&B ルート（あなたの構造に合わせてある） =======
-ROOT_DIR="./results/${env}/${scenario}/${env}/${algo}/${movement_mode}/${scenario}/wandb/by_profile_weight/${bitrate_profile}/space${weight_space_jitter}_temp${weight_temp_jitter}"
+ROOT_DIR="./results/${env}/${scenario}/${env}/${algo}/${movement_mode}/${scenario}/wandb/by_profile_weight/${bitrate_profile}/space${weight_space_jit}_temp${weight_temp_jit}"
 
 echo "=============================================="
 echo " [EVAL-ONLY] env=${env}, movement_mode=${movement_mode}, algo=${algo}, exp=${exp}"
@@ -82,8 +82,8 @@ for run_path in "${ROOT_DIR}"/run-*; do
     --entropy_coef 0.03 \
     --use_centralized_V \
     --eval_only \
-    --weight_temp_jitter "${weight_temp_jitter}" \
-    --weight_space_jitter "${weight_space_jitter}" \
+    --weight_temp_jit "${weight_temp_jit}" \
+    --weight_space_jit "${weight_space_jit}" \
     --bitrate_profile "${bitrate_profile}" \
     --n_eval_rollout_threads "${threads}" \
     --eval_episodes "${episodes}" \

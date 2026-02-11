@@ -17,8 +17,8 @@ filters = {
     "config.scenario_name": "miami",
     "config.movement_mode": "shuffle",
     "$or": [
-        {"config.weight_space_jitter": 0.1},
-        {"config.weight_space_jitter": "0.1"},
+        {"config.weight_space_jit": 0.1},
+        {"config.weight_space_jit": "0.1"},
     ],
 }
 runs = api.runs(path, filters=filters)

@@ -83,8 +83,8 @@ class UAVStreamNonTileSplitEnv():
         self._in_base_right = 22
 
         self.weight_utility_reward = 1.0
-        self.weight_temporal_jitter_penalty = args.weight_temp_jitter
-        self.weight_spatial_jitter_penalty = args.weight_space_jitter
+        self.weight_temporal_jitter_penalty = args.weight_temp_jit
+        self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.stall_penalty = args.stall_penalty
         # self.shared_reward = False
         self.steps = 0
@@ -854,8 +854,8 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--carrier_frequency", type=float, default=2.4e9)
     parser.add_argument("--bitrate_profile", type=str, default="chicago")
-    parser.add_argument("--weight_temp_jitter", type=float, default=2.0)
-    parser.add_argument("--weight_space_jitter", type=float, default=1.5)
+    parser.add_argument("--weight_temp_jit", type=float, default=2.0)
+    parser.add_argument("--weight_space_jit", type=float, default=1.5)
     parser.add_argument("--stall_penalty", type=float, default=10.0)
     parser.add_argument("--area_side", type=float, default=1000.0)
     parser.add_argument("--num_agents", type=int, default=4)

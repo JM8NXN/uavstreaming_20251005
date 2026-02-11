@@ -1,10 +1,11 @@
 import math
 import numpy as np
-import argparse
+import gym
+from gym import spaces 
 
 
 
-class UAVStreamEnv():
+class UAVStreamEnv(gym.Env):
     def __init__(
         self,
         args,
@@ -18,7 +19,6 @@ class UAVStreamEnv():
         self.n_uavs = args.num_agents
         self.episode_limit = args.episode_length
         self.movement_mode = args.movement_mode
-        self.hotspot_pattern_mode = args.hotspot_pattern_mode
         self.delta_t = 1.0
         self.area_length = args.area_side
         self.area_width = args.area_side
@@ -31,7 +31,6 @@ class UAVStreamEnv():
         self.fov_m_tiles = 10
         self.fov_n_tiles = 10
         self.all_fov_tiles = self.fov_n_tiles * self.fov_m_tiles
-        self.video_quality_max = 7
 
         # サブキャリア
         self.n_agent_subcarriers = 1
@@ -49,19 +48,30 @@ class UAVStreamEnv():
         # self.total_bandwidth = 20.0e6
         self.noise_power = (1.38e-23)*290
 
+        # Noise figure for each link type [dB]
+        self.nf_a2a_db = 9.0   # UAV-UAV (A2A)
+        self.nf_a2g_db = 5.0   # UAV-pilot (A2G)
+
+        # Linear scale noise figure
+        self.nf_a2a_lin = 10 ** (self.nf_a2a_db / 10.0)
+        self.nf_a2g_lin = 10 ** (self.nf_a2g_db / 10.0)
+
         self.psd_limit_w_per_mhz = 10e-3           # 10 mW/MHz
         psd_w_per_hz = self.psd_limit_w_per_mhz / 1e6
 
-        self.sub_bandwidth = 2.0e6  # 例: 2 MHz RU → 2e6
-        self.tx_power_per_sc = psd_w_per_hz * self.sub_bandwidth
-        self.n_rb = 55
+        self.rb_bandwidth = 180.0e3
+        self.tx_power_per_rb = psd_w_per_hz * self.rb_bandwidth
+        self.n_rb = 50
 
         self.los_corr_dist_m = 50.0  # 相関距離 [m]（既定=50）
         self.los_state_p2u = np.zeros((self.n_uavs, self.n_uavs), dtype=bool)  # [sender i -> pilot j]
         self._last_uav_positions = None       
         self._pi_prev = None 
 
-        self.sf_corr_dist_m = 40.0  # （任意）シャドウ相関距離[m]
+        # Shadowing correlation distance [m]
+        self.sf_corr_dist_los_m  = 37.0  # LoS
+        self.sf_corr_dist_nlos_m = 50.0  # NLoS
+
         self.sf_u2u_db = np.zeros((self.n_uavs, self.n_uavs))        # UAV→UAV（LoS想定）
         self.sf_p2u_db = np.zeros((self.n_uavs, self.n_uavs))        # UAV→pilot           
 
@@ -72,8 +82,6 @@ class UAVStreamEnv():
         self.uav_destination = np.zeros((self.n_uavs, 3))
 
         self.previous_fov_bitrate_mean = np.zeros(self.n_uavs) # 1ステップ前のFoV内の平均動画品質
-        self.prev_util_mean = np.full(self.n_uavs, np.nan, dtype=np.float64)
-        self.p_v = 0.3  # 垂直視角が固定値となる確率
 
         # self.bitrate_for_video_quality = [1028, 2497, 3748, 4940, 6208]  # 各品質レベルに対するタイルのビットレート，35, 40, 45, 50QP
         # [0, 0.44, 0.82, 1.17, 1.49], [4.62]
@@ -85,9 +93,8 @@ class UAVStreamEnv():
         self.qp_levels = self.qp_max - self.qp_min + 1
 
         # 既存互換：必要なら video_quality_max を41にしておく（離散モードfallback用）
-        self.video_quality_max = self.qp_levels
-        self.n_video_in_actions  = self.video_quality_max
-        self.n_video_out_actions = self.video_quality_max
+        self.n_qp_in_actions  = self.qp_levels
+        self.n_qp_out_actions = self.qp_levels
         self.tile_share = 1.0 / (self.m_tiles * self.n_tiles)
 
         if self.scenario_name.lower() == "chicago":
@@ -103,7 +110,9 @@ class UAVStreamEnv():
         else:
             raise NameError
 
-        self.R_min_bps = 0
+        base_min_bps = self._bitrate_full_mbps(self.qp_max) * 1e6  # [bit/s]
+        self.min_rate_margin = args.min_rate_margin
+        self.R_min_bps = self.min_rate_margin * base_min_bps
 
 
         self.qp_in  = np.zeros(self.n_uavs, dtype=int)
@@ -113,29 +122,77 @@ class UAVStreamEnv():
         self.reference_qp = self.qp_max
         self.reference_bitrate = self._tile_bitrate_bps(self.reference_qp)
 
-        self.h_mean = 0
-        self.v_mean = -np.pi/180*30
-        self.h_var = np.pi/180*50 # 水平方向の分散
-        self.v_var = np.pi/180*20 # 垂直方向の分散
+        self.theta_H = np.deg2rad(float(getattr(args, "theta_H_deg", 100.0)))  # [rad]
+        phi_S_mag = float(getattr(args, "phi_S_deg", 70.0))
+        self.phi_S = -np.deg2rad(abs(phi_S_mag))  # south is negative, φS ∈ [-π/2, 0]
+        self.phi_N =  np.deg2rad(float(getattr(args, "phi_N_deg", 10.0)))      # north is positive
 
-        self._in_base_top = 11
-        self._in_base_left = 13
-        self._in_base_bottom = 2
-        self._in_base_right = 22
+        # Mixture probability in Eq.(6): P(vertical follows heading exactly)
+        self.p_phi = float(getattr(args, "p_phi", 0.5))
+        self.p_phi = float(np.clip(self.p_phi, 0.0, 1.0))
 
-        self.W_peak = 10
+        # Eq.(5): 95% interval within ±θH => sigma = θH/1.96
+        self.theta_sigma = self.theta_H / 1.96
 
+        # Eq.(6): sigma = |φN-φS|/3.92 (since 95% span = 3.92σ)
+        self.phi_sigma = abs(self.phi_N - self.phi_S) / 3.92
+
+        # Vertical bias shift term (φN+φS)/2 (negative if |φS| > φN)
+        self.phi_bias = 0.5 * (self.phi_N + self.phi_S)
+
+        # Initialize "in-region" center using expected viewing mean at heading=0
+        self._init_in_center_from_means()
+
+        # self.W_peak = 10
+
+        self.prev_quality_log_obs = np.zeros(self.n_uavs, dtype=np.float64)
+        self.prev_stall_flag_obs  = np.zeros(self.n_uavs, dtype=np.float64)  # 0.0 or 1.0
+
+
+
+        self.prev_util_obs = np.zeros(self.n_uavs, dtype=np.float64)
         self.weight_utility_reward = 1.0
-        self.weight_spatial_jitter_penalty = args.weight_space_jitter
-        self.weight_short_temp_jit = args.weight_short_temp_jit
+        self.weight_temporal_jitter = args.weight_temp_jit
+        self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.weight_peak_drop = args.weight_peak_drop
-        self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]
         self.stall_penalty = args.stall_penalty
+        self.qp_penalty = args.qp_penalty
 
         self.shared_reward = False
         self.steps = 0
 
-        self.n_relay_actions = 2
+        self.obs_num_agent = 9
+        obs_space = spaces.Box(low=-np.inf, high=np.inf,
+                            shape=(self.obs_num_agent,), dtype=np.float32)
+        self.observation_space = [obs_space for _ in range(self.n_uavs)]
+        share_obs_dim = self._get_share_obs_size()
+        self.share_observation_space = [
+            spaces.Box(
+                low=-np.inf, high=np.inf,
+                shape=(share_obs_dim,), dtype=np.float32
+            )
+            for _ in range(self.n_uavs)
+        ]
+        self.width_vertical_north = np.zeros(self.n_uavs, dtype=int)
+        self.width_vertical_south = np.zeros(self.n_uavs, dtype=int)  
+
+        M = self.m_tiles
+        N = self.n_tiles
+        self.n_width_horizon = N // 2 + 1         # wh=0..N//2
+        self.n_width_vertical_north = M // 2 + 1       # wn=0..M
+        self.n_width_vertical_south = M // 2 + 1       # ws=0..M
+
+        self.action_space = [
+            spaces.MultiDiscrete([
+                self.n_qp_in_actions,
+                self.n_qp_out_actions,
+                self.n_width_horizon,
+                self.n_width_vertical_north,
+                self.n_width_vertical_south
+            ])
+            for _ in range(self.n_uavs)
+        ]
+
 
         self.n_a2a_sbcr_relay = np.zeros((self.n_uavs, self.n_uavs), dtype=int)
         self.n_a2g_sbcr_relay = np.zeros((self.n_uavs, self.n_uavs), dtype=int)
@@ -160,11 +217,12 @@ class UAVStreamEnv():
         self.agent_relay_flag   = np.zeros(self.n_uavs, dtype=bool)
         self.relay_actions      = np.zeros(self.n_uavs, dtype=int)
         self.relay_uav          = np.zeros(self.n_uavs, dtype=int)
-        self.qp  = np.zeros(self.n_uavs, dtype=int)
+        self.width_horizon      = np.zeros(self.n_uavs, dtype=int)
+        self.width_vertical     = np.zeros(self.n_uavs, dtype=int)
 
         self.scale_distance = args.area_side
         self.scale_degree = 90.0
-        self.scale_transmission_rate = self.sub_bandwidth
+        self.scale_transmission_rate = 2.0e6
 
         self.uav_speed_mps = 10.0  # 1ステップ=1秒想定の単位[m/step]
         self.sweep_lane_x  = np.zeros(self.n_uavs, dtype=float)  # 各UAVのレーンx
@@ -178,6 +236,8 @@ class UAVStreamEnv():
         self._hotspot_t_idx  = 0           # precomputed traj の時間インデックス
 
 
+
+
     def seed(self, seed=None):
         if seed is None:
             np.random.seed(1)
@@ -187,88 +247,49 @@ class UAVStreamEnv():
     def reset(self):
         # initialize episode
         self.steps = 0
+        self.prev_quality_log_obs[:] = 0.0
+        self.prev_stall_flag_obs[:]  = 0.0
         self.previous_fov_bitrate_mean = np.zeros(self.n_uavs) # 1ステップ前のFoV内の平均動画品質
-        self.prev_util_mean[:] = np.nan
         self.n_relay_stats = 0
         self.stats_transmission_rate = 0
-        self.stats_qp  = 0
+        self.stats_in_qp  = 0
+        self.stats_out_qp = 0
+        self.stats_in_out_same = 0
         self.stats_n_sent_tiles = 0
+        self.stats_n_sent_in_tiles  = 0
+        self.stats_n_sent_out_tiles = 0        
         self.stats_bitrate_reward = 0
-        self.stats_short_temp_jitter_penalty = 0
         self.stats_peak_drop_penalty = 0
         self.stats_space_jitter_penalty = 0
         self.stats_stall_penalty = 0
-        self.stats_n_stall = 0
         self.stats_horizon_action = 0
-        self.stats_upper_action = 0
-        self.stats_lower_action = 0
-        self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]
-        self.u_peak = np.zeros(self.n_uavs)
+        self.stats_vertical_north_action = 0
+        self.stats_vertical_south_action = 0
+        # self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]
+        # self.u_peak = np.zeros(self.n_uavs)
 
-
-        if self.movement_mode == "shuffle":
-            # --- パイロット: ランダム静止 ---
-            self.pilot_positions[:, 0] = np.random.uniform(0.0, self.area_length, size=self.n_uavs)
-            self.pilot_positions[:, 1] = np.random.uniform(0.0, self.area_width, size=self.n_uavs)
-            self.pilot_positions[:, 2] = 0.0
-
-            # --- UAV: 初期位置＆目的地をランダム、等速ベクトルを決定 ---
-            z_const = 0.5 * (self.z_UAV_low + self.z_UAV_upper)
-            self.uav_positions[:, 0] = np.random.uniform(0.0, self.area_length, size=self.n_uavs)
-            self.uav_positions[:, 1] = np.random.uniform(0.0, self.area_width, size=self.n_uavs)
-            self.uav_positions[:, 2] = np.random.uniform(self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs)
-
-
-            psi = np.random.uniform(0.0, 2*np.pi, size=self.n_uavs)
-            self.uav_heading[:, 0] = np.cos(psi)
-            self.uav_heading[:, 1] = np.sin(psi)
-
-            v = float(self.uav_speed_mps)
-            self.uav_velocities[:, 0] = v * self.uav_heading[:, 0]
-            self.uav_velocities[:, 1] = v * self.uav_heading[:, 1]
-            self.uav_velocities[:, 2] = 0.0
-
-            # self.uav_destination[:, 0] = np.random.uniform(0.0, self.area_length, size=self.n_uavs)
-            # self.uav_destination[:, 1] = np.random.uniform(0.0, self.area_width, size=self.n_uavs)
-            # self.uav_positions[:, 2] = np.random.uniform(self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs)
-
-            # # 等速（スカラ） = min(距離/T, v_max)
-            # delta = self.uav_destination - self.uav_positions
-            # delta[:, 2] = 0.0
-            # dist = np.linalg.norm(delta, axis=1)
-            # T = max(1, int(self.episode_limit))
-            # v_need = dist / float(T)
-            # self._shuffle_speed = np.minimum(v_need, float(self.uav_speed_mps))
-
-            # # 方向単位ベクトル × 等速
-            # dir_unit = np.divide(delta, dist[:, None],
-            #                     out=np.zeros_like(delta),
-            #                     where=(dist[:, None] > 0))
-            # self.uav_velocities = dir_unit * self._shuffle_speed[:, None]
-
-            # # スイープで使うフラグは未使用化（安全のため初期化）
-            # self.sweep_dir_up[:] = True
-
-        elif self.movement_mode == "sweep":
+        if self.movement_mode == "sweep":
             # --- 既存: スイープモード（従来コードのまま） ---
             idx = np.arange(self.n_uavs, dtype=float)
-            # self.sweep_lane_x = (idx + 1.0) / (self.n_uavs + 1.0) * float(self.area_length)
+            self.sweep_lane_x = (idx + 1.0) / (self.n_uavs + 1.0) * float(self.area_length)
 
-            # self.pilot_positions[:, 0] = self.sweep_lane_x
             self.pilot_positions[:, 0] = self.area_length / 2.0
             self.pilot_positions[:, 1] = 0.0
             self.pilot_positions[:, 2] = 0.0
 
-            z_const = self.uav_altitude_sweep
             self.uav_positions[:, 0] = self.sweep_lane_x
-            self.uav_positions[:, 1] = np.random.uniform(0.0, self.area_width, size=self.n_uavs)
-            self.uav_positions[:, 2] = z_const
+            self.uav_positions[:, 1] = np.random.uniform(
+                0.0, self.area_width, size=self.n_uavs
+            )
+            self.uav_positions[:, 2] = np.random.uniform(
+                self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs
+            )
 
             self.sweep_dir_up[:]      = True
             self.uav_velocities[:, 0] = 0.0
             self.uav_velocities[:, 1] = float(self.uav_speed_mps)
             self.uav_velocities[:, 2] = 0.0
-        elif self.movement_mode == "hotspot":
+        else:
             # --- Hotspot SAR: ES + 90° Contour mix ---
             # パイロットは全員 (500, 0, 0) （= area_side/2, 0）
             self.pilot_positions[:, 0] = self.area_length / 2.0
@@ -276,7 +297,7 @@ class UAVStreamEnv():
             self.pilot_positions[:, 2] = 0.0
 
             # 事前に 2D トラジェクトリを全エピソード分生成
-            self._init_hotspot_paths()   # ←後で定義
+            self._init_hotspot_paths()   
 
             # t=0 の位置
             self.uav_positions[:, 0] = self.hotspot_traj[0, :, 0]
@@ -294,9 +315,6 @@ class UAVStreamEnv():
             self.uav_heading = self.uav_velocities[:, :2] / safe
 
             self._hotspot_t_idx = 0  # いま traj[0] にいる想定            
-        else:
-            raise NameError
-
 
         # まず t=0 の位置でチャネルを初期化
         self._update_distances_angles()
@@ -331,9 +349,10 @@ class UAVStreamEnv():
         # 以降のロス/シャドウ更新用に「直前位置」を t=1 に合わせる
         self._last_uav_positions = self.uav_positions.copy()
 
-        return
+        obs = self._get_obs()
+        return obs
 
-    def step(self):
+    def step(self, actions):
         # print(f"actions: {actions}")
         # Decide relay and subcarrier selections
         self.n_relay_stats += int(self.agent_relay_flag.sum())
@@ -347,73 +366,103 @@ class UAVStreamEnv():
         # stats_total_transmission_rate = total_transmission_rate.copy()
 
         for uav_index in range(self.n_uavs):
-            tile_possible_rate = self.total_transmission_rate_obs[uav_index] / self.n_all_tiles
-            tile_possible_rate *= 0.7
+            self.qp_in[uav_index]  = int(actions[uav_index][0]) + self.qp_min
+            self.qp_out[uav_index] = int(actions[uav_index][1]) + self.qp_min
+            self.width_horizon[uav_index]        = int(actions[uav_index][2])
+            self.width_vertical_north[uav_index] = int(actions[uav_index][3])
+            self.width_vertical_south[uav_index] = int(actions[uav_index][4])
 
-            self.qp[uav_index] = -1
-            for v_qp in range(self.video_quality_max):
-                max_cand_qp = self.qp_min + v_qp
-                max_cand_rate = self._tile_bitrate_bps(max_cand_qp)
-                if tile_possible_rate >= max_cand_rate:
-                    self.qp[uav_index] = max_cand_qp
-                    tile_bitrate = max_cand_rate
-                    self.stats_qp += self.qp[uav_index]
-                    req_rate = tile_bitrate * self.n_all_tiles
-                    break
+            
+            self.stats_in_qp       += self.qp_in[uav_index]
+            self.stats_out_qp      += self.qp_out[uav_index]
+            self.stats_horizon_action   += self.width_horizon[uav_index]
+            self.stats_vertical_north_action += self.width_vertical_north[uav_index]
+            self.stats_vertical_south_action += self.width_vertical_south[uav_index]
 
-            stall_flag = False
-            if not self.qp[uav_index] == -1:
-                if req_rate > self.total_transmission_rate[uav_index]:
-                    stall_flag = True
-            else:
-                stall_flag = True
+            diff = self.qp_in[uav_index] - self.qp_out[uav_index]
+            if diff > 0:
+                self.reward[uav_index] -= diff * self.qp_penalty
+
+            if self.qp_in[uav_index] == self.qp_out[uav_index]:
+                self.stats_in_out_same += 1
+
+            self._update_in_center_from_heading(uav_index)
+
+            in_mask, out_mask = self.get_in_out_masks(
+                self.width_horizon[uav_index],
+                self.width_vertical_north[uav_index],
+                self.width_vertical_south[uav_index],
+                wrap_horizontal=True
+            )
+            n_tiles_in  = int(in_mask.sum())
+            n_tiles_out = int(out_mask.sum())
+
+            qp_in  = int(self.qp_in[uav_index])
+            qp_out = int(self.qp_out[uav_index])
+
+            br_tile_in_bps  = self._tile_bitrate_bps(qp_in)
+            br_tile_out_bps = self._tile_bitrate_bps(qp_out)
+
+            bitrate_in  = br_tile_in_bps  * n_tiles_in
+            bitrate_out = br_tile_out_bps * n_tiles_out
+            total_required_bitrate = bitrate_in + bitrate_out
 
             # video stall
-            if stall_flag:
-                self.prev_util_mean[uav_index] = np.nan
+            if self.total_transmission_rate[uav_index] < total_required_bitrate:
                 self.previous_fov_bitrate_mean[uav_index] = 0
+                # self.util_hist[uav_index] = [-1e9]*self.W_peak
                 self.reward[uav_index] -= self.stall_penalty
                 self.stats_stall_penalty += self.stall_penalty
+                # self.prev_util[uav_index] = np.nan
+                self.prev_stall_flag_obs[uav_index] = 1.0
                 continue
 
             self.stats_n_sent_tiles += 1
             
             # calculate total bitrate of the tiles in FoV
-            current_bitrate_mean = self._tile_bitrate_bps(self.qp[uav_index])
+            fov_tiles_matrix = self.generate_fov_matrix(uav_index)
+            tile_bitrate = np.full((self.m_tiles, self.n_tiles), br_tile_out_bps, dtype=np.float64)
+            tile_bitrate[in_mask] = br_tile_in_bps
+            fov_bitrates = tile_bitrate[fov_tiles_matrix]
+            current_bitrate_mean = fov_bitrates.mean()
             
-            util = np.log(current_bitrate_mean / self.reference_bitrate)
+            # ===== util = log(mean / reference) =====
+            util = float(np.log(current_bitrate_mean / self.reference_bitrate))
+
+            # ===== utility reward =====
             self.reward[uav_index] += util * self.weight_utility_reward
             self.stats_bitrate_reward += util * self.weight_utility_reward
 
-            prev = self.prev_util_mean[uav_index]
-            if np.isfinite(prev):
-                delta = abs(util - prev)
-                # temp_pen = delta * delta * self.weight_short_temp_jit
-                temp_pen = delta * self.weight_short_temp_jit
+            # ===== temporal smoothness penalty (前ステップがstallなら無効化) =====
+            prev_q = float(self.prev_quality_log_obs[uav_index])
+            prev_stalled = bool(self.prev_stall_flag_obs[uav_index] > 0.5)
+
+            if (not prev_stalled) and (self.weight_temporal_jitter > 0.0):
+                temp_pen = abs(util - prev_q) * self.weight_temporal_jitter
                 self.reward[uav_index] -= temp_pen
-                self.stats_short_temp_jitter_penalty += temp_pen
-            self.prev_util_mean[uav_index] = util
+            # else: ペナルティなし
 
-            uh = self.util_hist[uav_index]
-            uh.append(util); 
-            if len(uh) > self.W_peak: uh.pop(0)
-            self.u_peak[uav_index] = max(uh)
-            gap = self.u_peak[uav_index] - util
-            if gap > 0:
-                # peak_pen = gap * gap * self.weight_peak_drop
-                peak_pen = gap * self.weight_peak_drop
-                self.reward[uav_index] -= peak_pen
-                self.stats_peak_drop_penalty += peak_pen
+            # ===== 次の観測のために更新（成功したので stall=0 に戻す）=====
+            self.prev_quality_log_obs[uav_index] = util
+            self.prev_stall_flag_obs[uav_index]  = 0.0
 
+            # calculate spatial jitter penalty
+            eps = 1e-8
+            log_vals = np.log((fov_bitrates + eps) / (self.reference_bitrate + eps))
+            # sigma_log = np.std(log_vals)
+            # gcv2 = np.exp(sigma_log**2) - 1.0
+            # spc_pen = gcv2 * self.weight_spatial_jitter_penalty
+            spc_pen = float(np.var(log_vals)) * self.weight_spatial_jitter_penalty
+            self.reward[uav_index] -= spc_pen
+            self.stats_space_jitter_penalty += spc_pen
                 
             self.previous_fov_bitrate_mean[uav_index] = current_bitrate_mean
-
-        self.total_transmission_rate_obs = self.total_transmission_rate.copy()
 
         if self.shared_reward == True:
             reward_mean = np.mean(self.reward)
             self.reward = np.full_like(self.reward, reward_mean)
 
+        reward_n = np.asarray(self.reward, dtype=np.float32).reshape(self.n_uavs, 1)
         self.steps += 1 
         episode_finished = bool(self.steps >= self.episode_limit)
         done_n = self._get_done()
@@ -444,21 +493,9 @@ class UAVStreamEnv():
             use_phase2=True
         )
 
-
-        return np.array(done_n), info_n
-  
-
-    def _map01_to_qp(self, x):
-        x = float(np.clip(x, 0.0, 1.0))
-        n = self.qp_levels
-        idx = min(int(np.floor(x * n)), n - 1)
-        return self.qp_min + idx
-
-
-    def _map01_to_index(self, x, n):
-        x = float(np.clip(x, 0.0, 1.0))
-        return min(int(np.floor(x * n)), n - 1)
-
+        obs_n = self._get_obs()
+        return obs_n, reward_n, np.array(done_n), info_n
+    
 
     def _bitrate_full_mbps(self, qp):
         qp = float(np.clip(qp, self.qp_min, self.qp_max))
@@ -469,32 +506,6 @@ class UAVStreamEnv():
     def _tile_bitrate_bps(self, qp):
         # フルフレームMbps → タイルbps
         return self._bitrate_full_mbps(qp) * 1e6 * self.tile_share
-
-
-    def _select_bitrate_array(self, profile: str) -> np.ndarray:
-        """
-        ビットレートのプロファイルを名前で切替。
-        将来プロファイルを増やす場合は tables にエントリを追加するだけ。
-        """
-        tables = {
-            # 7階調想定（video_quality_max と一致）
-            "chicago"   : np.array([3385, 5870, 9723, 15540, 24370, 37717, 57132], dtype=np.float32),
-            "miami"     : np.array([1986, 3324, 5915, 11206, 21122, 36706, 56927], dtype=np.float32),
-        }
-
-        key = (profile or "chicago").lower()
-        if key not in tables:
-            key = "chicago"
-
-        arr = tables[key]
-
-        # 安全確認：配列長と品質段数が一致しているか
-        if len(arr) != self.video_quality_max:
-            raise ValueError(
-                f"bitrate array length {len(arr)} != video_quality_max {self.video_quality_max}. "
-            )
-        return arr
-
 
     def _compute_transmission_rate_vector(self) -> np.ndarray:
         """
@@ -509,28 +520,27 @@ class UAVStreamEnv():
         for uav_index in range(self.n_uavs):
             if not self.agent_relay_flag[uav_index]:
                 # 直通
-                snr = self._snr_p2u_1sc(uav_index, uav_index)
-                rate_1sc = self.sub_bandwidth * math.log2(1.0 + snr)
-                total[uav_index] = rate_1sc * self.n_dir[uav_index]
+                snr = self._snr_p2u_1rb(uav_index, uav_index)
+                rate_1rb = self.rb_bandwidth * math.log2(1.0 + snr)
+                total[uav_index] = rate_1rb * self.n_dir[uav_index]
             else:
                 # リレー: uav_index -> relay_uav[uav_index] -> pilot(uav_index)
                 rly = int(self.relay_uav[uav_index])
 
-                snr_a2a = self._snr_u2u_1sc(uav_index, rly)
-                snr_a2g = self._snr_p2u_1sc(rly, uav_index)
-                r1 = self.sub_bandwidth * math.log2(1.0 + snr_a2a)  # A2A
-                r2 = self.sub_bandwidth * math.log2(1.0 + snr_a2g)  # relay→pilot
+                snr_a2a = self._snr_u2u_1rb(uav_index, rly)
+                snr_a2g = self._snr_p2u_1rb(rly, uav_index)
+                r1 = self.rb_bandwidth * math.log2(1.0 + snr_a2a)  # A2A
+                r2 = self.rb_bandwidth * math.log2(1.0 + snr_a2g)  # relay→pilot
 
                 denom = r1 + r2
                 if denom <= 0.0:
                     total[uav_index] = 0.0
                 else:
                     # TDD半二重: 最適βでの1SCあたり容量（調和平均）
-                    c_1sc = (r1 * r2) / denom
-                    total[uav_index] = S * c_1sc
+                    c_1rb = (r1 * r2) / denom
+                    total[uav_index] = S * c_1rb
 
         return total
-
 
     def _update_distances_angles(self) -> None:
         """
@@ -560,7 +570,6 @@ class UAVStreamEnv():
 
         angles_rad = np.arctan2(delta_z, horiz_dist)
         self.angles_deg = np.degrees(angles_rad)                       # shape (n,n)
-
 
     def _init_los_markov(self):
         if not hasattr(self, "_calc_los_prob_vec"):
@@ -597,7 +606,6 @@ class UAVStreamEnv():
         self.los_state_p2u = next_state
         self._pi_prev = pi_cur  # 次回用に保持
 
-
     def _init_shadowing(self):
         """初期ステップの“測定済み”シャドウイング[dB]をサンプル"""
         N = self.n_uavs
@@ -612,7 +620,6 @@ class UAVStreamEnv():
         std_mat  = np.where(self.los_state_p2u, sigL, sigN)
         self.sf_p2u_db = np.random.normal(mean_mat, std_mat)
 
-
     def _update_shadowing_step(self):
         """
         1秒進んだときの“測定済みシャドウイング”を更新。
@@ -622,25 +629,36 @@ class UAVStreamEnv():
         muL, sigL = self.mean_eta_los,  np.sqrt(self.variance_eta_los)
         muN, sigN = self.mean_eta_nlos, np.sqrt(self.variance_eta_nlos)
 
-        # 送信UAVごとの移動距離
-        disp = np.linalg.norm(self.uav_positions - self._last_uav_positions, axis=1)  # (N,)
-        rho_p = np.exp(-disp / float(self.sf_corr_dist_m))[:, None]  # (N,1)
+        # 送信UAVごとの移動距離 (N,)
+        disp = np.linalg.norm(self.uav_positions - self._last_uav_positions, axis=1)
+
+        # --- P2U: per-link correlation distance depends on LoS/NLoS ---
+        # correlation distance matrix [m] (tx UAV index: row, pilot index: col)
+        corr_dist_p2u = np.where(
+            self.los_state_p2u,
+            self.sf_corr_dist_los_m,   # LoS: 37 m
+            self.sf_corr_dist_nlos_m,  # NLoS: 50 m
+        )  # shape (N, N)
+
+        # disp is per TX UAV -> expand to (N, 1) and broadcast with (N, N)
+        rho_p = np.exp(-disp[:, None] / corr_dist_p2u)  # shape (N, N)
 
         # --- P2U（LoS状態で平均/分散を切替）
         mean_mat = np.where(self.los_state_p2u, muL, muN)
         sig_mat  = np.where(self.los_state_p2u, sigL, sigN)
         Z = np.random.normal(size=(N, N))
-        self.sf_p2u_db = mean_mat + rho_p*(self.sf_p2u_db - mean_mat) \
+        self.sf_p2u_db = mean_mat + rho_p * (self.sf_p2u_db - mean_mat) \
                         + np.sqrt(np.maximum(1.0 - rho_p**2, 0.0)) * sig_mat * Z
 
-        # --- U2U（LoS想定）。相関係数は送信/受信の max 近似でOK
-        rho_u2u = np.maximum(rho_p, rho_p.T)
+        # correlation coefficient per UAV for U2U links (LoS assumption)
+        rho_u_tx = np.exp(-disp / self.sf_corr_dist_los_m)  # (N,)
+        rho_u2u = np.maximum(rho_u_tx[:, None], rho_u_tx[None, :])  # (N, N)
+
         Zu = np.random.normal(size=(N, N))
-        self.sf_u2u_db = muL + rho_u2u*(self.sf_u2u_db - muL) \
+        self.sf_u2u_db = muL + rho_u2u * (self.sf_u2u_db - muL) \
                         + np.sqrt(np.maximum(1.0 - rho_u2u**2, 0.0)) * sigL * Zu
 
-
-    def _snr_p2u_1sc(self, i_uav: int, j_pilot: int, use_prev: bool = False) -> float:
+    def _snr_p2u_1rb(self, i_uav: int, j_pilot: int, use_prev: bool = False) -> float:
         if use_prev:
             d = max(self.p2u_distance_prev[j_pilot, i_uav], 1.0)
             sf_db = float(self.sf_p2u_db_prev[i_uav, j_pilot])
@@ -649,14 +667,15 @@ class UAVStreamEnv():
             sf_db = float(self.sf_p2u_db[i_uav, j_pilot])
         c0 = 20*np.log10(self.f_c) + 20*np.log10(4*np.pi / self.c_0)
         pl_db = 20*np.log10(d) + c0 + sf_db
-        p_sc = self.tx_power_per_sc
-        noise = self.noise_power * self.sub_bandwidth
-        snr = (p_sc * 10**(-pl_db/10.0)) / noise
+        p_rb = self.tx_power_per_rb
+
+        # ★ A2G: NF = 4 dB
+        noise = self.noise_power * self.rb_bandwidth * self.nf_a2g_lin
+
+        snr = (p_rb * 10**(-pl_db/10.0)) / noise
         return max(snr, 1e-15)
 
-
-
-    def _snr_u2u_1sc(self, i_tx: int, j_rx: int, use_prev: bool = False) -> float:
+    def _snr_u2u_1rb(self, i_tx: int, j_rx: int, use_prev: bool = False) -> float:
         if use_prev:
             d = max(self.u2u_distance_prev[i_tx, j_rx], 1.0)
             sf_db = float(self.sf_u2u_db_prev[i_tx, j_rx])
@@ -665,98 +684,13 @@ class UAVStreamEnv():
             sf_db = float(self.sf_u2u_db[i_tx, j_rx])
         c0 = 20*np.log10(self.f_c) + 20*np.log10(4*np.pi / self.c_0)
         pl_db = 20*np.log10(d) + c0 + sf_db
-        p_sc = self.tx_power_per_sc
-        noise = self.noise_power * self.sub_bandwidth
-        snr = (p_sc * 10**(-pl_db/10.0)) / noise
+        p_rb = self.tx_power_per_rb
+
+        # ★ A2A: NF = 8 dB
+        noise = self.noise_power * self.rb_bandwidth * self.nf_a2a_lin
+
+        snr = (p_rb * 10**(-pl_db/10.0)) / noise
         return max(snr, 1e-15)
-
-
-    def plan_relay_and_allocate(self, S_flow: int, use_prev_channel: bool = False):
-        """
-        元のFDD用設計を保ったまま，TDD半二重の容量で
-        「直通 vs 1ホップリレー」を各UAVごとに決める。
-
-        S_flow: 1フローあたりに割り当てるサブキャリア数（元通り）
-        """
-        S = int(self.n_agent_subcarriers if S_flow is None else S_flow)
-        S = max(1, S)
-        N = self.n_uavs
-
-        # --- 直通 1SC レートと容量 ---
-        r_dir_1sc = np.zeros(N, dtype=float)
-        for j in range(N):
-            snr = self._snr_p2u_1sc(j, j, use_prev=use_prev_channel)
-            r_dir_1sc[j] = self.sub_bandwidth * math.log2(1.0 + snr)
-        C_dir = S * r_dir_1sc
-
-        relay_actions = np.zeros(N, dtype=int)
-        n_dir = np.zeros(N, dtype=int)
-        n_a2a = np.zeros((N, N), dtype=int)
-        n_a2g = np.zeros((N, N), dtype=int)
-        best_i = np.zeros(N, dtype=int)
-
-        # --- 各UAV j について，最良リレー先 i を探索 ---
-        for j in range(N):
-            cap_best = 0.0
-            i_best = j
-
-            for i in range(N):
-                if i == j:
-                    continue
-
-                # 1SCあたりのレート
-                snr_u2u = self._snr_u2u_1sc(j, i, use_prev=use_prev_channel)
-                snr_p2u = self._snr_p2u_1sc(i, j, use_prev=use_prev_channel)
-                r1 = self.sub_bandwidth * math.log2(1.0 + snr_u2u)   # j->i (U2U)
-                r2 = self.sub_bandwidth * math.log2(1.0 + snr_p2u)   # i->pilot_j (P2U)
-
-                denom = r1 + r2
-                if denom <= 0.0:
-                    continue
-
-                # ★ TDD半二重：最適βでの1SCあたり容量（調和平均）
-                c_1sc = (r1 * r2) / denom
-                cap_tdd = S * c_1sc
-
-                if cap_tdd > cap_best:
-                    cap_best = cap_tdd
-                    i_best = i
-
-            best_i[j] = i_best
-            if cap_best > C_dir[j]:
-                # リレー採用
-                relay_actions[j] = 1
-                # TDDでは同じS個のSCを時間分割で両ホップに使うとみなし，
-                # 統計用に S を入れておく（レート計算では使わない）
-                n_a2a[j, i_best] = S
-                n_a2g[i_best, j] = S
-            else:
-                # 直通
-                n_dir[j] = S
-
-        # 統計用
-        S_act = n_dir.copy()
-        S_act += n_a2a.sum(axis=1)
-        S_act += n_a2g.sum(axis=1)
-
-        # メンバ更新（元の構造と同じ）
-        self.relay_uav_candidate = best_i.reshape(-1, 1)
-        self.relay_actions = relay_actions
-        self.n_dir = n_dir
-        self.n_a2a_sbcr_relay = n_a2a
-        self.n_a2g_sbcr_relay = n_a2g
-        self.S_act = S_act
-
-        self.agent_relay_flag[:] = False
-        self.relay_uav[:] = 0
-        for j, a in enumerate(self.relay_actions):
-            if int(a) != 0:
-                r = int(self.relay_uav_candidate[j][int(a) - 1])  # a=1 → index 0
-                if r != j:
-                    self.agent_relay_flag[j] = True
-                    self.relay_uav[j] = r
-
-        return relay_actions, self.relay_uav_candidate, n_dir, n_a2a, n_a2g, S_act
 
     def _move_uavs(self):
         """
@@ -769,52 +703,52 @@ class UAVStreamEnv():
         - self.uav_velocities（sweep時にy速度を都度セット）
         - self.sweep_dir_up   （sweep時に端到達で反転）
         """
-        if self.movement_mode == "shuffle":
-            # 1) 位置更新（等速）
-            self.uav_positions += self.uav_velocities
+        # if self.movement_mode == "shuffle":
+        #     # 1) 位置更新（等速）
+        #     self.uav_positions += self.uav_velocities
 
-            # 2) 壁で反射（鏡映）。はみ出した分はクリップして反転
-            Lx = float(self.area_length)
-            Ly = float(self.area_width)
+        #     # 2) 壁で反射（鏡映）。はみ出した分はクリップして反転
+        #     Lx = float(self.area_length)
+        #     Ly = float(self.area_width)
 
-            x = self.uav_positions[:, 0]
-            y = self.uav_positions[:, 1]
-            vx = self.uav_velocities[:, 0]
-            vy = self.uav_velocities[:, 1]
+        #     x = self.uav_positions[:, 0]
+        #     y = self.uav_positions[:, 1]
+        #     vx = self.uav_velocities[:, 0]
+        #     vy = self.uav_velocities[:, 1]
 
-            # X方向
-            hit_left  = x < 0.0
-            hit_right = x > Lx
-            if np.any(hit_left):
-                x[hit_left]  = 0.0
-                vx[hit_left] = -vx[hit_left]    # 速度反転
-            if np.any(hit_right):
-                x[hit_right]  = Lx
-                vx[hit_right] = -vx[hit_right]
+        #     # X方向
+        #     hit_left  = x < 0.0
+        #     hit_right = x > Lx
+        #     if np.any(hit_left):
+        #         x[hit_left]  = 0.0
+        #         vx[hit_left] = -vx[hit_left]    # 速度反転
+        #     if np.any(hit_right):
+        #         x[hit_right]  = Lx
+        #         vx[hit_right] = -vx[hit_right]
 
-            # Y方向
-            hit_bottom = y < 0.0
-            hit_top    = y > Ly
-            if np.any(hit_bottom):
-                y[hit_bottom]  = 0.0
-                vy[hit_bottom] = -vy[hit_bottom]
-            if np.any(hit_top):
-                y[hit_top]  = Ly
-                vy[hit_top] = -vy[hit_top]
+        #     # Y方向
+        #     hit_bottom = y < 0.0
+        #     hit_top    = y > Ly
+        #     if np.any(hit_bottom):
+        #         y[hit_bottom]  = 0.0
+        #         vy[hit_bottom] = -vy[hit_bottom]
+        #     if np.any(hit_top):
+        #         y[hit_top]  = Ly
+        #         vy[hit_top] = -vy[hit_top]
 
-            self.uav_positions[:, 0] = x
-            self.uav_positions[:, 1] = y
-            self.uav_velocities[:, 0] = vx
-            self.uav_velocities[:, 1] = vy
+        #     self.uav_positions[:, 0] = x
+        #     self.uav_positions[:, 1] = y
+        #     self.uav_velocities[:, 0] = vx
+        #     self.uav_velocities[:, 1] = vy
 
-            # 3) 見かけの“向き”も更新（任意：解析したいなら）
-            vnorm = np.linalg.norm(self.uav_velocities[:, :2], axis=1, keepdims=True)
-            safe  = np.where(vnorm > 0, vnorm, 1.0)
-            self.uav_heading = self.uav_velocities[:, :2] / safe
+        #     # 3) 見かけの“向き”も更新（任意：解析したいなら）
+        #     vnorm = np.linalg.norm(self.uav_velocities[:, :2], axis=1, keepdims=True)
+        #     safe  = np.where(vnorm > 0, vnorm, 1.0)
+        #     self.uav_heading = self.uav_velocities[:, :2] / safe
 
-            return
+        #     return
 
-        elif self.movement_mode == "sweep":
+        if self.movement_mode == "sweep":
             v = float(self.uav_speed_mps)
 
             # 1) レーンxに吸着＆その向きのy速度を設定
@@ -838,7 +772,7 @@ class UAVStreamEnv():
                     self.sweep_dir_up[i] = True
             return
 
-        elif self.movement_mode == "hotspot":
+        else:
             """
             precomputed な self.hotspot_traj をなぞるだけ。
             reset() 時点で traj[0] にいて、そこで _move_uavs() を呼ぶと traj[1] へ、
@@ -870,10 +804,6 @@ class UAVStreamEnv():
 
             self._hotspot_t_idx = next_idx
             return
-
-        # 想定外モード
-        raise ValueError(f"Unknown movement_mode: {self.movement_mode}")
-
 
     def _hotspot_in_bounds(self, path_2d: np.ndarray) -> bool:
         """全点が [0, area_length]×[0, area_width] 内にあるかチェック"""
@@ -951,7 +881,6 @@ class UAVStreamEnv():
 
         return np.vstack(path)
 
-
     def _generate_ts_path(self, n_steps: int, speed: float = None) -> np.ndarray:
         """
         Trackline Search (TS):
@@ -1015,7 +944,6 @@ class UAVStreamEnv():
                 break
 
         return path
-
 
     def _generate_90deg_contour_path(self, start: np.ndarray,
                                      n_steps: int,
@@ -1112,9 +1040,9 @@ class UAVStreamEnv():
         self.hotspot_types   = np.empty(self.n_uavs, dtype=object)
         self.hotspot_centers = np.zeros((self.n_uavs, 2), dtype=float)
 
-        mode = (self.hotspot_pattern_mode or "mix").lower()
+        mode = self.movement_mode
         if mode not in ("es", "ts", "mix"):
-            mode = "mix"
+            raise NameError
 
         for i in range(self.n_uavs):
             # Decide ES / TS
@@ -1153,7 +1081,6 @@ class UAVStreamEnv():
             self.hotspot_traj[:, i, :] = path2d
 
         self._hotspot_t_idx = 0
-
         
     def greedy_rb_allocation_with_relay(
             self,
@@ -1173,9 +1100,9 @@ class UAVStreamEnv():
                     f"R_min_bps length {R_min.shape[0]} != n_uavs {self.n_uavs}"
                 )
 
-        B_RB = 180.0e3          # 1 RB の帯域幅 [Hz]
+
         U = self.n_uavs
-        K = int(n_rb)           # 総RB数
+        K = int(n_rb)           # 総RB数（=総面積の基準）
         tiny = 1e-12
 
         # ---------- 1. 経路選択（直通 vs リレー） ----------
@@ -1185,8 +1112,8 @@ class UAVStreamEnv():
 
         for j in range(U):
             # 直通
-            snr_dir = self._snr_p2u_1sc(j, j, use_prev=use_prev_channel)
-            c_best = B_RB * math.log2(1.0 + snr_dir)
+            snr_dir = self._snr_p2u_1rb(j, j, use_prev=use_prev_channel)
+            c_best = self.rb_bandwidth * math.log2(1.0 + snr_dir)
             relay_idx = j
 
             # リレー候補探索
@@ -1194,11 +1121,11 @@ class UAVStreamEnv():
                 if i == j:
                     continue
 
-                snr_u2u = self._snr_u2u_1sc(j, i, use_prev=use_prev_channel)
-                snr_p2u = self._snr_p2u_1sc(i, j, use_prev=use_prev_channel)
+                snr_u2u = self._snr_u2u_1rb(j, i, use_prev=use_prev_channel)
+                snr_p2u = self._snr_p2u_1rb(i, j, use_prev=use_prev_channel)
 
-                r1 = B_RB * math.log2(1.0 + snr_u2u)  # j->i
-                r2 = B_RB * math.log2(1.0 + snr_p2u)  # i->pilot(j)
+                r1 = self.rb_bandwidth * math.log2(1.0 + snr_u2u)  # j->i
+                r2 = self.rb_bandwidth * math.log2(1.0 + snr_p2u)  # i->pilot(j)
 
                 denom = r1 + r2
                 if denom <= tiny:
@@ -1214,14 +1141,47 @@ class UAVStreamEnv():
             best_relay[j] = relay_idx
             relay_mode[j] = 0 if relay_idx == j else 1
 
-        # ---------- 2'. RB 等分割（ここが変更点！） ----------
-        f = np.full(U, 1.0 / U, dtype=float)
+        # ---------- 2. R_min を満たすための “必要割合” f_j^(0) ----------
+        f = np.zeros(U, dtype=float)
+        feasible = True
 
-        # ---------- 3'. 実現スループット ----------
+        for j in range(U):
+            cj = c_path[j]
+            if cj <= tiny:
+                if R_min[j] > eps:
+                    feasible = False
+                f[j] = 0.0
+            else:
+                # R_j = f_j * K * c_j >= R_min
+                f[j] = R_min[j] / (K * cj)
+
+        sum_f = f.sum()
+
+        if sum_f > 1.0 + eps:
+            # R_min が大きすぎる → 破綻回避で全体スケール
+            feasible = False
+            f *= 1.0 / sum_f
+            sum_f = 1.0
+
+        # ---------- 3. 余り割合を max-min 公平に配分 ----------
+        leftover = max(1.0 - sum_f, 0.0)
+        mask_pos = (c_path > tiny)
+
+        if leftover > eps and np.any(mask_pos):
+            # full-resource capacity C_full_j = K*c_j
+            C_full = np.zeros(U, dtype=float)
+            C_full[mask_pos] = K * c_path[mask_pos]
+
+            invC = np.zeros(U, dtype=float)
+            invC[mask_pos] = 1.0 / C_full[mask_pos]
+
+            denom = invC[mask_pos].sum()
+            if denom > tiny:
+                delta_R = leftover / denom  # 全員に等しい追加レート
+                f[mask_pos] += delta_R * invC[mask_pos]
+
+        # ---------- 4. 実現スループット ----------
         achieved_R = f * K * c_path  # shape (U,)
-
-        # ---------- 4'. R_min を満たしているかだけ判定（配分は変えない） ----------
-        feasible = bool(np.all(achieved_R + eps >= R_min))
 
         # ---------- 5. 既存フィールド更新（互換維持） ----------
         self.agent_relay_flag[:] = (relay_mode == 1)
@@ -1229,7 +1189,7 @@ class UAVStreamEnv():
         self.relay_actions[:]    = relay_mode
         self.relay_uav_candidate = best_relay.reshape(-1, 1)
 
-        # 統計用のSC本数は0のまま（この環境では main rate に使われてないのでOK）
+        # 直通/リレーのSC本数統計は “総面積割合” に対応させる（必要なら）
         self.n_dir = np.zeros(U, dtype=int)
         self.n_a2a_sbcr_relay = np.zeros((U, U), dtype=int)
         self.n_a2g_sbcr_relay = np.zeros((U, U), dtype=int)
@@ -1238,7 +1198,7 @@ class UAVStreamEnv():
         # 次ステップで使うリンク容量
         self._link_capacity_last = achieved_R.astype(np.float64)
 
-        # RB割合を保持
+        # ★ 新しく「割合」を保持したいなら
         self.rb_share_last = f.copy()
 
         return f, achieved_R, feasible, best_relay, relay_mode
@@ -1256,151 +1216,268 @@ class UAVStreamEnv():
             return p_los
         self._calc_los_prob_vec = calc
 
-    def _determine_fov_tiles(self, degree_h: float, degree_v: float) -> np.ndarray:
-        M0, N0 = self.m_tiles, self.n_tiles
-        h_cnt, v_cnt = self.fov_n_tiles, self.fov_m_tiles
+    def _angles_to_uv(self, theta: float, phi: float) -> tuple[float, float]:
+        """Convert yaw/pitch [rad] to normalized equirectangular coords (u,v)."""
+        # wrap yaw to [-pi, pi)
+        theta = (theta + math.pi) % (2.0 * math.pi) - math.pi
+        # clamp pitch to [-pi/2, pi/2]
+        phi = max(-math.pi / 2.0, min(math.pi / 2.0, phi))
 
-        m_c = int(degree_v * M0 + (M0 - v_cnt)//2)
-        n_c = int(degree_h * N0 + (N0 - h_cnt)//2)
+        u = (theta + math.pi) / (2.0 * math.pi)   # [0,1)
+        v = (math.pi / 2.0 - phi) / math.pi       # [0,1]
+        u = u % 1.0
+        v = min(max(v, 0.0), 1.0)
+        return float(u), float(v)
 
-        m_loc, n_loc = np.indices((v_cnt, h_cnt))
-        m = m_loc + m_c - M0//2
-        n = n_loc + n_c - N0//2
-
-        n = np.mod(n, N0)
-        mask_wrap = (m < 0) | (m >= M0)
-        m = np.where(mask_wrap, np.mod((2*M0 - m - 1), M0), m)
-        n = np.where(mask_wrap, np.mod(n + N0//2, N0), n)
-
-        fov_mask = np.zeros((M0, N0), dtype=bool)
-        fov_mask[m, n] = True
-        return fov_mask
-
-
-    def _tdd_optimize_for_relay(self, relay_idx: int, flows, R1: np.ndarray, R2: np.ndarray):
+    def _fov_mask_from_uv(self, u: float, v: float) -> np.ndarray:
         """
-        同一TDDフェーズを共有する1つのリレーUAV relay_idx について，
-        ぶら下がるストリーム集合 flows (source UAV index の集合) に対して
-        受信時間割合 beta を最適化し，合計スループットを最大にする。
-        R1[j, i]: j->i (U2U) の 1RU あたりレート [bit/s]
-        R2[i, j]: i->pilot(j) の 1RU あたりレート [bit/s]
+        Fixed-count FoV selection:
+        Always returns exactly (fov_m_tiles x fov_n_tiles) tiles.
         """
-        flows = list(flows)
-        if len(flows) == 0:
-            return 0.0, {}, 0.0
-
-        # beta の候補：0, 1, 各ストリームの交点 beta_j*
-        betas = [0.0, 1.0]
-        for j in flows:
-            r1 = R1[j, relay_idx]
-            r2 = R2[relay_idx, j]
-            denom = r1 + r2
-            if denom > 0.0:
-                b = r2 / denom
-                if 0.0 <= b <= 1.0:
-                    betas.append(b)
-
-        best_beta = 0.0
-        best_caps = {}
-        best_sum = -1.0
-
-        for beta in betas:
-            caps = {}
-            s = 0.0
-            for j in flows:
-                r1 = R1[j, relay_idx]
-                r2 = R2[relay_idx, j]
-                c = min(beta * r1, (1.0 - beta) * r2)
-                if c < 0.0:
-                    c = 0.0
-                caps[j] = c
-                s += c
-            if s > best_sum:
-                best_sum = s
-                best_beta = beta
-                best_caps = caps
-
-        return best_beta, best_caps, best_sum
-
-    def _compute_in_mask(self, width_horizon, width_upper, width_lower, wrap_horizontal=True):
         M, N = self.m_tiles, self.n_tiles
-        wh, wu, wl = int(width_horizon), int(width_upper), int(width_lower)
+        vh, hw = self.fov_m_tiles, self.fov_n_tiles
 
-        # すべて0 → ∅
-        if (wh == 0) and (wu == 0) and (wl == 0):
-            return np.zeros((M, N), dtype=bool)
+        du = hw / float(N)
+        dv = vh / float(M)
 
-        rc = float(self._in_center_row_f)   # 6.5
-        cc = float(self._in_center_col_f)   # 17.5
+        # FoV window start (normalized)
+        u0 = u - 0.5 * du
+        v0 = v - 0.5 * dv
 
-        # --- 縦方向の境界（下寄せ仕様）
-        if (wu == 0) and (wl == 0):
-            # 横だけ拡張する場合でも1行は確保（下寄せで row=ceil(rc)）
-            top = bottom = int(np.ceil(rc))            # 例: 7
-        else:
-            top    = int(np.ceil (rc - wu))
-            bottom = int(np.floor(rc + wl))
+        # --- keep vertical window inside [0,1-dv]
+        # (this keeps exactly vh rows)
+        v0 = max(0.0, min(1.0 - dv, v0))
 
-        # クリップ
-        top    = max(0, top)
-        bottom = min(M - 1, bottom)
-        if bottom < top:
-            bottom = top  # 念のため
+        # --- horizontal wraps naturally
+        u0 = u0 % 1.0
 
-        rows = np.arange(top, bottom + 1, dtype=int)
+        eps = 1e-12  # float safety
 
-        # --- 横方向の境界
-        if wh == 0:
-            # 縦だけ拡張する場合でも1列は確保（中心に最も近い列）
-            left = right = int(np.round(cc))           # 例: 18（17.5→18）
-        else:
-            left  = int(np.ceil (cc - wh))
-            right = int(np.floor(cc + wh))
+        # Start indices (tile boundaries are k/M, k/N)
+        r_start = int(math.floor((v0 + eps) * M))
+        r_start = max(0, min(M - vh, r_start))
+        rows = np.arange(r_start, r_start + vh, dtype=int)
+
+        c_start = int(math.floor((u0 + eps) * N)) % N
+        cols = (c_start + np.arange(hw, dtype=int)) % N
 
         mask = np.zeros((M, N), dtype=bool)
-        if wrap_horizontal:
-            cols = (np.arange(left, right + 1, dtype=int)) % N
-            if cols.size == 0:
-                cols = np.array([int(np.round(cc))])  # 念のため
-            mask[np.ix_(rows, cols)] = True
-        else:
-            left  = max(0, left)
-            right = min(N - 1, right)
-            if right >= left:
-                cols = np.arange(left, right + 1, dtype=int)
-                mask[np.ix_(rows, cols)] = True
+        mask[np.ix_(rows, cols)] = True
 
+        # sanity check (optional)
+        # assert int(mask.sum()) == vh * hw
         return mask
 
-    def get_in_out_masks(self,
-                         width_horizon: int,
-                         width_upper: int,
-                         width_lower: int,
-                         wrap_horizontal: bool = True):
+    def generate_fov_matrix(self, uav_index: int):
         """
-        in と out のブールマスクを同時に返すヘルパ。
+        Aerial pilot viewing model:
+          Eq.(5): θP ~ N(θU, (θH/1.96)^2)
+          Eq.(6): φP = φU w.p. pφ, else φP ~ N(φU + (φN+φS)/2, (|φN-φS|/3.92)^2)
+        We additionally truncate vertical samples to [φU+φS, φU+φN] and physical [-pi/2, pi/2].
         """
-        in_mask = self._compute_in_mask(width_horizon, width_upper, width_lower,
-                                        wrap_horizontal=wrap_horizontal)
+        theta_u, phi_u = self._uav_heading_angles_rad(uav_index)
+
+        # Horizontal (theta): normal around heading, then wrap to [-pi, pi)
+        theta_p = np.random.normal(theta_u, self.theta_sigma)
+        theta_p = self._wrap_angle_rad(float(theta_p))
+
+        # Vertical (phi): delta + Gaussian mixture
+        if np.random.rand() < self.p_phi:
+            phi_p = float(phi_u)
+        else:
+            mean_phi = float(phi_u + self.phi_bias)
+            std_phi = float(self.phi_sigma)
+
+            # Truncate to scan limits and physical limits
+            low = max(-math.pi / 2.0, float(phi_u + self.phi_S))
+            high = min(math.pi / 2.0, float(phi_u + self.phi_N))
+            phi_p = self._sample_trunc_normal(mean=mean_phi, std=std_phi, low=low, high=high)
+
+        u, v = self._angles_to_uv(theta_p, phi_p)
+        return self._fov_mask_from_uv(u, v)
+    
+    def _wrap_angle_rad(self, x: float) -> float:
+        """Wrap angle to [-pi, pi)."""
+        return float((x + math.pi) % (2.0 * math.pi) - math.pi)
+
+    def _uav_heading_angles_rad(self, uav_index: int) -> tuple[float, float]:
+        """
+        Returns (theta_u, phi_u) in radians:
+          theta_u: horizontal heading angle (yaw) from UAV velocity/heading in XY
+          phi_u  : vertical heading angle (pitch). In this env it is usually 0.
+        """
+        vx, vy, vz = float(self.uav_velocities[uav_index, 0]), float(self.uav_velocities[uav_index, 1]), float(self.uav_velocities[uav_index, 2])
+        theta_u = math.atan2(vy, vx) if (abs(vx) + abs(vy)) > 1e-12 else 0.0
+        horiz = math.sqrt(vx * vx + vy * vy)
+        phi_u = math.atan2(vz, horiz) if (horiz + abs(vz)) > 1e-12 else 0.0
+        return theta_u, phi_u
+
+    def _init_in_center_from_means(self) -> None:
+        M, N = self.m_tiles, self.n_tiles
+        theta_u = 0.0
+        phi_u = 0.0
+        theta_mean = theta_u
+        phi_mean = phi_u + (1.0 - self.p_phi) * self.phi_bias
+
+        # まず u,v を保存（←追加）
+        u, v = self._angles_to_uv(theta_mean, phi_mean)
+        self._in_center_u = u
+        self._in_center_v = v
+
+        # 互換のため残すなら row/col も計算してOK（ただし「旧中心系」）
+        degree_h0 = (math.pi + theta_mean) / (2.0 * math.pi)
+        degree_v0 = (math.pi / 2.0 - phi_mean) / math.pi
+        self._in_center_col_f = degree_h0 * (N - 1)
+        self._in_center_row_f = degree_v0 * (M - 1)
+
+    def _update_in_center_from_heading(self, uav_index: int) -> None:
+        # Use UAV heading itself as the allocation center (NOT the gaze expectation).
+        theta_u, phi_u = self._uav_heading_angles_rad(uav_index)
+
+        # Optional safety: keep vertical center within scan limits (no wrap).
+        low  = max(-math.pi / 2.0, float(phi_u + self.phi_S))
+        high = min( math.pi / 2.0, float(phi_u + self.phi_N))
+        phi_c = float(np.clip(phi_u, low, high))
+
+        u, v = self._angles_to_uv(theta_u, phi_c)
+        self._in_center_u = u
+        self._in_center_v = v
+
+    def _sample_trunc_normal(self, mean, std, low, high):
+        # Guard: invalid interval
+        if low >= high:
+            raise ValueError(f"low variable should be lower than high variable")
+
+        while True:
+            x = np.random.normal(mean, std)
+            if low <= x <= high:
+                return float(x)
+
+
+    def _compute_in_mask(
+        self,
+        u: float,
+        v: float,
+        width_horizon: int,
+        width_v_north: int,
+        width_v_south: int,
+    ) -> np.ndarray:
+        """
+        Build in-mask centered at heading direction in (u,v).
+        - Horizontal: wrap
+        - Vertical  : no wrap (clipped)
+        - For wh>0: grid-line centered (even #tiles)
+        - For wh=0: tile-centered (1 tile)
+        """
+        M, N = self.m_tiles, self.n_tiles
+        wh = int(width_horizon)
+        wn = int(width_v_north)
+        ws = int(width_v_south)
+
+        # --- decide window sizes in tiles
+        if wh <= 0:
+            ncols = 1
+            left_tiles = 0
+            tile_centered_h = True
+        else:
+            ncols = min(2 * wh, N)      # even count
+            left_tiles = ncols // 2     # = wh unless capped
+            tile_centered_h = False
+
+        if (wn + ws) <= 0:
+            nrows = 1
+            up_tiles = 0
+            tile_centered_v = True
+        else:
+            nrows = min(wn + ws, M)     # boundary-centered vertically
+            up_tiles = min(wn, nrows)   # safety if capped
+            tile_centered_v = False
+
+        dv = nrows / float(M)
+
+        # --- compute start position in normalized coords (like FoV)
+        # Horizontal (wrap)
+        if tile_centered_h:
+            u0 = (u - 0.5 * (1.0 / N)) % 1.0
+        else:
+            u0 = (u - (left_tiles / float(N))) % 1.0
+
+        # Vertical (no wrap)
+        if tile_centered_v:
+            v0 = v - 0.5 * (1.0 / M)
+        else:
+            v0 = v - (up_tiles / float(M))
+
+        # Clip vertical start so the window stays inside [0,1]
+        v0 = max(0.0, min(1.0 - dv, v0))
+
+        eps = 1e-12
+        c_start = int(math.floor((u0 + eps) * N)) % N
+        r_start = int(math.floor((v0 + eps) * M))
+        r_start = max(0, min(M - nrows, r_start))
+
+        rows = np.arange(r_start, r_start + nrows, dtype=int)
+        cols = (c_start + np.arange(ncols, dtype=int)) % N
+
+        mask = np.zeros((M, N), dtype=bool)
+        mask[np.ix_(rows, cols)] = True
+        return mask
+
+    def get_in_out_masks(self, width_horizon, width_v_north, width_v_south, wrap_horizontal=True):
+        # center is the expected mean you already compute in _update_in_center_from_heading
+        # so convert that mean angles to (u,v) once and store, or recompute here.
+        u = (self._in_center_u % 1.0)
+        v = min(max(self._in_center_v, 0.0), 1.0)
+
+        in_mask = self._compute_in_mask(u, v, width_horizon, width_v_north, width_v_south)
         out_mask = ~in_mask
         return in_mask, out_mask
 
 
-    def generate_fov_matrix(self):
-        h_std = np.sqrt(self.h_var)
-        phi_p = np.random.normal(0, h_std)
-        
-        if np.random.rand() < self.p_v:
-            theta_p = 0
-        else:
-            v_std = np.sqrt(self.v_var)
-            theta_p = np.random.normal(-self.v_mean, v_std)
+    def _get_obs(self):
+        """
+        全エージェントの観測をベクトル形式でまとめて返す。
+        Returns:
+            np.ndarray: shape (n_uavs, obs_dim)
+        """
+        obs_list = [self._get_obs_agent(i) for i in range(self.n_uavs)]
+        # すべての obs が同じ長さであれば stack 可能
+        return np.asarray(obs_list, dtype=np.float32) 
 
-        degree_h = (np.pi + phi_p) / (2 * np.pi)
-        degree_v = (np.pi / 2 - theta_p) / np.pi
-        
-        fov_matrix = self._determine_fov_tiles(degree_h, degree_v)
-        return fov_matrix
+    def _get_obs_agent(self, agent_number):
+        obs = []
+        # los_flag = 1.0 if self.los_state_p2u[agent_number, agent_number] else 0.0
+        # 自分（agent）との距離・角度        
+        obs.extend([
+            self.p2u_distance[agent_number][agent_number] / self.scale_distance,
+            self.angles_deg[agent_number][agent_number] / self.scale_degree,
+            float(self.relay_actions[agent_number]),
+            # los_flag,
+            self.total_transmission_rate_obs[agent_number] / self.scale_transmission_rate,
+            # self.u_peak[agent_number]
+            float(self.prev_quality_log_obs[agent_number]),
+            float(self.prev_stall_flag_obs[agent_number]),
+        ])
+        # リレー候補 UAV との各種指標
+        for relay_uav in self.relay_uav_candidate[agent_number]:
+            obs.extend([
+                self.p2u_distance[agent_number][relay_uav] / self.scale_distance,
+                self.u2u_distance[agent_number][relay_uav] / self.scale_distance,
+                self.angles_deg  [agent_number][relay_uav] / self.scale_degree
+            ])
+        # val = self.prev_util_mean[agent_number]
+        # if val is None:
+        #     val = 0.0
+        # else:
+        #     try:
+        #         # NaN を 0 に置換、その他はそのまま float 化
+        #         val = float(np.nan_to_num(val, nan=0.0))
+        #     except Exception:
+        #         # 想定外の型が来たときの保険
+        #         val = 0.0
+        # obs.append(val)          
+
+        return obs
 
     def _get_done(self):
         done_flag = self.steps >= self.episode_limit
@@ -1414,6 +1491,8 @@ class UAVStreamEnv():
         else:
             return np.asarray(self.reward, dtype=np.float32).reshape(self.n_uavs, 1)
 
+    def _get_share_obs_size(self):
+        return self.obs_num_agent * self.n_uavs
         
     def get_stats(self):
         def normalize(val):
@@ -1423,7 +1502,6 @@ class UAVStreamEnv():
             qoe_sum = (
                 self.stats_bitrate_reward 
                 - self.stats_space_jitter_penalty 
-                - self.stats_short_temp_jitter_penalty
                 - self.stats_peak_drop_penalty
                 - self.stats_stall_penalty
                 )
@@ -1433,11 +1511,15 @@ class UAVStreamEnv():
         return {
             "relay_count"               : normalize(self.n_relay_stats),
             "transmission_rate"         : normalize(self.stats_transmission_rate),
-            "qp"                : normalize(self.stats_qp),
+            "qp_in"                : normalize(self.stats_in_qp),
+            "qp_out"               : normalize(self.stats_out_qp),
+            "in_out_same"               : normalize(self.stats_in_out_same),
+            "width_horizon"             : normalize(self.stats_horizon_action),
+            "width_north"               : normalize(self.stats_vertical_north_action),
+            "width_south"               : normalize(self.stats_vertical_south_action),
             "sent_completion_count"     : normalize(self.stats_n_sent_tiles),
             "bitrate_reward"            : normalize(self.stats_bitrate_reward),
             "spatial_jitter_penalty"    : normalize(self.stats_space_jitter_penalty),
-            "short_temporal_jitter_penalty"   : normalize(self.stats_short_temp_jitter_penalty),
             "peak_drop_penalty"   : normalize(self.stats_peak_drop_penalty),
             "stall_penalty"             : normalize(self.stats_stall_penalty),
             "QoE"                       : compute_qoe(),
@@ -1449,94 +1531,3 @@ class UAVStreamEnv():
 
     def close(self):
         pass
-
-
-def aggregate_stats(stats_list, weight_by_steps=False):
-    """
-    stats_list: 各エピソードの env.get_stats() のリスト
-    weight_by_steps=True にすると steps を重みとした加重平均（任意）
-    """
-    import numpy as np
-    if not stats_list:
-        return {}, {}
-
-    keys = stats_list[0].keys()
-    means, stds = {}, {}
-
-    if weight_by_steps:
-        w_raw = np.array([s["steps"] for s in stats_list], dtype=float)
-        w = w_raw / np.clip(np.sum(w_raw), 1e-12, None)
-        for k in keys:
-            vals = np.array([s[k] for s in stats_list], dtype=float)
-            mu = float(np.sum(w * vals))
-            # 加重“分散”の一例（不偏調整は用途に応じて）
-            var = float(np.sum(w * (vals - mu) ** 2))
-            means[k] = mu
-            stds[k]  = var ** 0.5
-    else:
-        for k in keys:
-            vals = np.array([s[k] for s in stats_list], dtype=float)
-            means[k] = float(np.mean(vals))
-            stds[k]  = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
-
-    return means, stds
-
-def run_one_episode(env):
-    env.reset()
-    while True:
-        done, info = env.step()
-        if info["episode_done"]:
-            return info["stats"]  # "QoE" を含む統計 dict
-
-def evaluate(n_episodes, make_env, base_seed=None, per_episode_seed=True):
-    qoes = []
-    stats_list = []
-    for ep in range(n_episodes):
-        env = make_env()
-        if base_seed is not None:
-            seed = int(base_seed + ep) if per_episode_seed else int(base_seed)
-            env.seed(seed)
-        stats = run_one_episode(env)
-        qoes.append(stats["QoE"])
-        stats_list.append(stats)
-
-    import numpy as np
-    stats_mean, stats_std = aggregate_stats(stats_list, weight_by_steps=False)
-
-    return {
-        "QoE_mean": float(np.mean(qoes)),
-        "QoE_std": float(np.std(qoes, ddof=1)) if len(qoes) > 1 else 0.0,
-        "QoE_each": qoes,
-        "stats_each": stats_list,
-        "stats_mean": stats_mean,   # ★ 追加
-        "stats_std": stats_std,     # ★ 追加
-    }
-
-def parse_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--carrier_frequency", type=float, default=2.0e9)
-    parser.add_argument("--weight_peak_drop", type=float, default=1.0)
-    parser.add_argument("--weight_short_temp_jit", type=float, default=0)
-    parser.add_argument("--weight_space_jitter", type=float, default=0)
-    parser.add_argument("--stall_penalty", type=float, default=10.0)
-    parser.add_argument("--area_side", type=float, default=1000.0)
-    parser.add_argument("--num_agents", type=int, default=5)
-    parser.add_argument("--episode_length", type=int, default=100)
-    parser.add_argument("--hotspot_pattern_mode", type=str, default="es", choices=["mix","es","ts"])
-    parser.add_argument("--movement_mode", type=str, default="sweep", choices=["shuffle","sweep","hotspot"])
-    parser.add_argument("--scenario_name", type=str, default="chicago")
-    parser.add_argument("--seed", type=int, default=1)           # ★ 評価用に追加
-    parser.add_argument("--eval_episodes", type=int, default=20) # ★ 回数を外から指定
-
-    return parser.parse_args()
-
-
-
-
-args = parse_args()
-make_env = lambda: UAVStreamEnv(args)
-result = evaluate(n_episodes=100, make_env=make_env, base_seed=12345, per_episode_seed=True)
-print("QoE mean:", result["QoE_mean"], "±", result["QoE_std"])
-print("---- stats mean ± std ----")
-for k, v in result["stats_mean"].items():
-    print(f"{k}: {v:.6f} ± {result['stats_std'][k]:.6f}")

@@ -88,8 +88,8 @@ class UAVStreamEnv():
         self.W_peak = 4
 
         self.weight_utility_reward = 1.0
-        self.weight_temporal_jitter_penalty = args.weight_temp_jitter
-        self.weight_spatial_jitter_penalty = args.weight_space_jitter
+        self.weight_temporal_jitter_penalty = args.weight_temp_jit
+        self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.peak_drop_weight = 0.7 * self.weight_temporal_jitter_penalty
         self.temp_up_weight = 0.5 * self.weight_temporal_jitter_penalty
         self.temp_down_weight = 1.0 * self.weight_temporal_jitter_penalty
@@ -953,8 +953,8 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--carrier_frequency", type=float, default=2.4e9)
     parser.add_argument("--bitrate_profile", type=str, default="chicago")
-    parser.add_argument("--weight_temp_jitter", type=float, default=0.8)
-    parser.add_argument("--weight_space_jitter", type=float, default=4.0)
+    parser.add_argument("--weight_temp_jit", type=float, default=0.8)
+    parser.add_argument("--weight_space_jit", type=float, default=4.0)
     parser.add_argument("--stall_penalty", type=float, default=10.0)
     parser.add_argument("--area_side", type=float, default=1000.0)
     parser.add_argument("--num_agents", type=int, default=5)

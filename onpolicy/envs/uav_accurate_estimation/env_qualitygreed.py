@@ -127,8 +127,8 @@ class UAVStreamEnv(gym.Env):
         self.env_change = True
 
         self.weight_utility_reward = 1.0
-        self.weight_temporal_jitter_penalty = args.weight_temp_jitter
-        self.weight_spacial_jitter_penalty = args.weight_space_jitter
+        self.weight_temporal_jitter_penalty = args.weight_temp_jit
+        self.weight_spacial_jitter_penalty = args.weight_space_jit
         self.stall_penalty = args.stall_penalty
         self.reward_scale = 1.0e4
         self.reward_scale_log = 1.0e5

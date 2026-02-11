@@ -58,8 +58,8 @@ class UAVStreamEnvTorchBatched:
         self._in_base_right = 22
 
         self.weight_utility_reward = 1.0
-        self.weight_temporal_jitter_penalty = float(args.weight_temp_jitter)
-        self.weight_spatial_jitter_penalty = float(args.weight_space_jitter)
+        self.weight_temporal_jitter_penalty = float(args.weight_temp_jit)
+        self.weight_spatial_jitter_penalty = float(args.weight_space_jit)
         self.stall_penalty = float(args.stall_penalty)
 
         self.scenario_name = args.scenario_name.lower()
@@ -484,8 +484,8 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--carrier_frequency", type=float, default=2.4e9)
     parser.add_argument("--bitrate_profile", type=str, default="chicago")
-    parser.add_argument("--weight_temp_jitter", type=float, default=0.1)
-    parser.add_argument("--weight_space_jitter", type=float, default=0.1)
+    parser.add_argument("--weight_temp_jit", type=float, default=0.1)
+    parser.add_argument("--weight_space_jit", type=float, default=0.1)
     parser.add_argument("--stall_penalty", type=float, default=10.0)
     parser.add_argument("--area_side", type=float, default=1000.0)
     parser.add_argument("--num_agents", type=int, default=3)

@@ -53,8 +53,8 @@ for seed in $(seq ${seed_max}); do
         --entropy_coef 0.03 \
         --use_centralized_V \
         --eval_only \
-        --weight_temp_jitter 0.1\
-        --weight_space_jitter 0.1\
+        --weight_temp_jit 0.1\
+        --weight_space_jit 0.1\
         --bitrate_profile "miami" \
         --model_dir ~/uavstreaming_20251005/onpolicy/scripts/results/proposal/uav/proposal/rmappo/sweep/uav/wandb/run-20251010_001207-tfem6jx8/files
 

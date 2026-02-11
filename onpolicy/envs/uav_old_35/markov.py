@@ -14,8 +14,8 @@ except NameError as e:
 args = SimpleNamespace(
     carrier_frequency=2.4e9,
     bitrate_profile="chicago",
-    weight_temp_jitter=0.8,
-    weight_space_jitter=4.0,
+    weight_temp_jit=0.8,
+    weight_space_jit=4.0,
     stall_penalty=10.0,
     area_side=1000.0,
     num_agents=4,

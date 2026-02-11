@@ -120,7 +120,7 @@ class UAVStreamEnv(gym.Env):
         self.W_peak = 5
 
         self.weight_utility_reward = 1.0
-        self.weight_spatial_jitter_penalty = args.weight_space_jitter
+        self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.weight_short_temp_jit = args.weight_short_temp_jit
         self.weight_peak_drop = args.weight_peak_drop
         self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]

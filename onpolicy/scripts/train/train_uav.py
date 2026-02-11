@@ -115,9 +115,9 @@ def main(args):
 
 
     penalty_tag = (
-        f"wstj{str(all_args.weight_short_temp_jit).replace('.', 'p')}-"
-        f"wpd{str(all_args.weight_peak_drop).replace('.', 'p')}-"
-        f"wsj{str(all_args.weight_space_jitter).replace('.', 'p')}-"
+        f"wstj{str(all_args.weight_temp_jit).replace('.', 'p')}-"
+        # f"wpd{str(all_args.weight_peak_drop).replace('.', 'p')}-"
+        f"wsj{str(all_args.weight_space_jit).replace('.', 'p')}-"
         f"stall{str(all_args.stall_penalty).replace('.', 'p')}"
     )
     job_type = "evaluation" if all_args.eval_only else "training"
