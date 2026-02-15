@@ -3,7 +3,7 @@
 
 set -eu
 
-env="uavstream_mix"
+env="uavstream101"
 # 実行するシナリオ（スペース区切り）
 scenarios="chicago"
 
@@ -12,7 +12,7 @@ movement_mode="ts"     # "mix", "sweep", "ts", "es"
 
 # num_agents=4
 algo="rmappo"               # "mappo" or "ippo"
-exp="non-tile-split"              # "non-relay", "non-tile-split", "max-rate", "eq-div-rb"
+exp="eq-div-rb-seq"          # "non-relay", "non-tile-split", "max-rate", "eq-div-rb-seq"
 seed_max=5
 
 # GPU が未設定なら 0 を使う
@@ -45,7 +45,7 @@ for scenario in ${scenarios}; do
                                 --seed "${seed}" \
                                 --n_training_threads 8 \
                                 --n_rollout_threads 40 \
-                                --episode_length 50 \
+                                --episode_length 200 \
                                 --num_env_steps 5_000_000 \
                                 --gain 0.05 \
                                 --use_feature_normalization \
@@ -63,14 +63,17 @@ for scenario in ${scenarios}; do
                                 --use_eval \
                                 --n_eval_rollout_threads 8 \
                                 --eval_episodes 128 \
+                                --share_policy \
                                 --use_centralized_V \
                                 --gae_lambda 0.97 \
                                 --weight_temp_jit "${temp_weight}" \
                                 --weight_space_jit "${sp_weight}" \
                                 --stall_penalty "${stall_penalty}" \
-                                --uav_speed_mps 10.0 \
+                                --uav_speed_mps 5.0 \
                                 --qp_penalty 0.1 \
-                                --total_bandwidth "${bandwidth}"
+                                --total_bandwidth "${bandwidth}" \
+                                --alpha_bins 5 \
+                                --alpha_max 10.0
                             done
                         done
                     done

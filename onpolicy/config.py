@@ -349,6 +349,10 @@ def get_config():
         help="the side length of the SAR region.")
     parser.add_argument("--uav_speed_mps", type=float, default=5.0,
         help="UAV displacement per step.")
+    parser.add_argument("--alpha_bins", type=int, default=21,
+        help="Number of discrete bins for allocator alpha action.")
+    parser.add_argument("--alpha_max", type=float, default=10.0,
+        help="Upper bound of alpha-fairness parameter selected by the allocator agent.")
     
     
     return parser

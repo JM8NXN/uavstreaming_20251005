@@ -10,27 +10,56 @@ from datetime import datetime
 import numpy as np
 from pathlib import Path
 import torch
+
+# 直接スクリプト実行時の import 解決のため
+for candidate in Path(__file__).resolve().parents:
+    package_init = candidate / "onpolicy" / "__init__.py"
+    if package_init.exists():
+        candidate_str = str(candidate)
+        if candidate_str not in sys.path:
+            sys.path.insert(0, candidate_str)
+        break
+
 from onpolicy.config import get_config
 from onpolicy.envs.uav.env_proposal import UAVStreamEnv
 from onpolicy.envs.uav.env_nonrelay import UAVStreamNonRelayEnv
 from onpolicy.envs.uav.env_nontilesplit import UAVStreamNonTileSplitEnv
-from onpolicy.envs.uav.env_eq_div_rb import UAVStreamEqualDivisionRBEnv
+from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
+from onpolicy.envs.uav.env_eq_div_seq import UAVStreamEqualDivisionSeqEnv
 from onpolicy.envs.uav.env_max_rate import UAVStreamMaxRateEnv
-from onpolicy.envs.uav.env_continuous import UAVStreamContEnv
-from onpolicy.envs.uav.env_test import UAVStreamTestEnv
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
+
+try:
+    from onpolicy.envs.uav.env_continuous import UAVStreamContEnv
+except Exception:
+    UAVStreamContEnv = None
+
+try:
+    from onpolicy.envs.uav.env_test import UAVStreamTestEnv
+except Exception:
+    UAVStreamTestEnv = None
 
 """Train script for UAVs."""
 
 METHOD_TABLE = {
     "proposal": UAVStreamEnv,
-    "eq-div-rb": UAVStreamEqualDivisionRBEnv,
-    "max-rate" : UAVStreamMaxRateEnv,
+    "eq-div": UAVStreamEqualDivisionEnv,
+    "eq-div-rb": UAVStreamEqualDivisionEnv,
+    "eq-div-seq": UAVStreamEqualDivisionSeqEnv,
+    "eq-div-rb-seq": UAVStreamEqualDivisionSeqEnv,
+    "max-rate": UAVStreamMaxRateEnv,
     "non-relay": UAVStreamNonRelayEnv,
     "non-tile-split": UAVStreamNonTileSplitEnv,
-    "continuous": UAVStreamContEnv,
-    "test": UAVStreamTestEnv
 }
+
+# Recommended for two-stage alpha allocation:
+#   --experiment_name eq-div-rb-seq --algorithm_name rmappo --share_policy --use_centralized_V
+#   --alpha_bins 21 --alpha_max 10.0
+
+if UAVStreamContEnv is not None:
+    METHOD_TABLE["continuous"] = UAVStreamContEnv
+if UAVStreamTestEnv is not None:
+    METHOD_TABLE["test"] = UAVStreamTestEnv
 
 def make_train_env(all_args):
     def get_env_fn(rank):
@@ -96,6 +125,14 @@ def main(args):
             all_args.use_centralized_V = False
     else:
         raise NotImplementedError
+
+    if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+        if all_args.algorithm_name != "rmappo":
+            raise ValueError("eq-div-rb-seq/eq-div-seq currently supports rmappo only.")
+        if all_args.share_policy:
+            raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
+        if all_args.use_centralized_V:
+            raise ValueError("eq-div-rb-seq/eq-div-seq requires --use_centralized_V=False (non-CTDE).")
 
     assert (all_args.share_policy == True and all_args.scenario_name == 'simple_speaker_listener') == False, (
         "The simple_speaker_listener scenario can not use shared policy. Please check the config.py.")
@@ -196,7 +233,7 @@ def main(args):
     # env init
     envs = make_train_env(all_args)
     eval_envs = make_eval_env(all_args) if all_args.use_eval else None
-    num_agents = all_args.num_agents
+    num_agents = len(envs.action_space)
 
     config = {
         "all_args": all_args,
@@ -208,7 +245,9 @@ def main(args):
     }
 
     # run experiments
-    if all_args.share_policy:
+    if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+        from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner
+    elif all_args.share_policy:
         from onpolicy.runner.shared.uav_runner import UAVRunner as Runner
     else:
         from onpolicy.runner.separated.uav_runner import UAVRunner as Runner
