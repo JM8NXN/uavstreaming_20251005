@@ -21,12 +21,14 @@ for candidate in Path(__file__).resolve().parents:
         break
 
 from onpolicy.config import get_config
-from onpolicy.envs.uav.env_proposal import UAVStreamEnv
+from onpolicy.envs.uav.env_maxmin import UAVStreamEnv
 from onpolicy.envs.uav.env_nonrelay import UAVStreamNonRelayEnv
+from onpolicy.envs.uav.env_nonrelay_qp import UAVStreamNonRelayQPEnv
 from onpolicy.envs.uav.env_nontilesplit import UAVStreamNonTileSplitEnv
 from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
+from onpolicy.envs.uav.env_eq_div_qp import UAVStreamEqualDivisionQPEnv
 from onpolicy.envs.uav.env_eq_div_seq import UAVStreamEqualDivisionSeqEnv
-from onpolicy.envs.uav.env_max_rate import UAVStreamMaxRateEnv
+from onpolicy.envs.uav.env_maxmin_qp import UAVStreamMaxminQPEnv
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
 try:
@@ -42,13 +44,15 @@ except Exception:
 """Train script for UAVs."""
 
 METHOD_TABLE = {
-    "proposal": UAVStreamEnv,
+    "maxmin": UAVStreamEnv,
+    "maxmin-qp": UAVStreamMaxminQPEnv,
     "eq-div": UAVStreamEqualDivisionEnv,
+    "eq-div-qp": UAVStreamEqualDivisionQPEnv,
     "eq-div-rb": UAVStreamEqualDivisionEnv,
     "eq-div-seq": UAVStreamEqualDivisionSeqEnv,
     "eq-div-rb-seq": UAVStreamEqualDivisionSeqEnv,
-    "max-rate": UAVStreamMaxRateEnv,
     "non-relay": UAVStreamNonRelayEnv,
+    "non-relay-qp": UAVStreamNonRelayQPEnv,
     "non-tile-split": UAVStreamNonTileSplitEnv,
 }
 
@@ -105,6 +109,14 @@ def parse_args(args, parser):
 def main(args):
     parser = get_config()
     all_args = parse_args(args, parser)
+    is_value_based = all_args.algorithm_name in ("idqn", "dqn", "iqn", "cvar_dqn")
+
+    if all_args.experiment_name not in METHOD_TABLE:
+        supported = ", ".join(sorted(METHOD_TABLE.keys()))
+        raise ValueError(
+            f"Unsupported --experiment_name '{all_args.experiment_name}'. "
+            f"Supported values: {supported}"
+        )
 
     if all_args.algorithm_name == "rmappo":
         print("u are choosing to use rmappo, we set use_recurrent_policy to be True")
@@ -123,16 +135,40 @@ def main(args):
         all_args.use_naive_recurrent_policy = False
         if all_args.algorithm_name == "mat_dec":
             all_args.use_centralized_V = False
+    elif all_args.algorithm_name in ("happo", "hatrpo"):
+        print(f"u are choosing {all_args.algorithm_name}, using separated policy training.")
+        if all_args.share_policy:
+            raise ValueError(
+                f"{all_args.algorithm_name} requires separated policies in this codebase. "
+                "Please specify --share_policy to disable shared policy."
+            )
+    elif all_args.algorithm_name == "lagppo":
+        print("u are choosing lagppo, we set use_recurrent_policy to be True")
+        all_args.use_recurrent_policy = True
+        all_args.use_naive_recurrent_policy = False
+    elif is_value_based:
+        print(f"u are choosing {all_args.algorithm_name}, using independent DQN.")
+        all_args.use_recurrent_policy = False
+        all_args.use_naive_recurrent_policy = False
+        all_args.use_centralized_V = False
+        if all_args.algorithm_name == "cvar_dqn":
+            if not (0.0 < float(all_args.cvar_alpha) <= 1.0):
+                raise ValueError("--cvar_alpha must be in (0, 1] for cvar_dqn.")
+        print(
+            f"[warn] DQN ignores --share_policy (received {all_args.share_policy}). "
+            "Using fixed QP-shared policy (and allocator-separated policy for seq)."
+        )
     else:
         raise NotImplementedError
 
     if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
-        if all_args.algorithm_name != "rmappo":
-            raise ValueError("eq-div-rb-seq/eq-div-seq currently supports rmappo only.")
-        if all_args.share_policy:
-            raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
-        if all_args.use_centralized_V:
-            raise ValueError("eq-div-rb-seq/eq-div-seq requires --use_centralized_V=False (non-CTDE).")
+        if all_args.algorithm_name not in ("rmappo", "idqn", "dqn"):
+            raise ValueError("eq-div-rb-seq/eq-div-seq currently supports rmappo and idqn/dqn only.")
+        if all_args.algorithm_name == "rmappo":
+            if all_args.share_policy:
+                raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
+            if all_args.use_centralized_V:
+                raise ValueError("eq-div-rb-seq/eq-div-seq requires --use_centralized_V=False (non-CTDE).")
 
     assert (all_args.share_policy == True and all_args.scenario_name == 'simple_speaker_listener') == False, (
         "The simple_speaker_listener scenario can not use shared policy. Please check the config.py.")
@@ -168,22 +204,20 @@ def main(args):
         os.makedirs(str(run_dir))
 
     # wandb
+    now = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_name = (
+        f"{all_args.env_name}_"
+        f"{all_args.algorithm_name}_"
+        f"{all_args.scenario_name}_"
+        f"{all_args.movement_mode}_"
+        f"{all_args.num_agents}agents_"
+        f"{penalty_tag}_"
+        f"{all_args.experiment_name}_"
+        f"{job_type}_"
+        f"seed{all_args.seed}_"
+        f"{now}"
+    )
     if all_args.use_wandb:
-        now = datetime.now().strftime("%Y%m%d_%H%M%S")
-        
-        # name にアルゴリズム名やシードと一緒にタイムスタンプも付与
-        run_name = (
-            f"{all_args.env_name}_"
-            f"{all_args.algorithm_name}_"
-            f"{all_args.scenario_name}_"
-            f"{all_args.movement_mode}_"
-            f"{all_args.num_agents}agents_"
-            f"{penalty_tag}_"
-            f"{all_args.experiment_name}_"
-            f"{job_type}_"
-            f"seed{all_args.seed}_"
-            f"{now}"
-        )
         project_name = all_args.env_name if job_type == "training" else f"{all_args.env_name}_eval"
         run = wandb.init(config=all_args,
                          project=project_name,
@@ -245,8 +279,22 @@ def main(args):
     }
 
     # run experiments
-    if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+    if is_value_based:
+        if all_args.algorithm_name in ("iqn", "cvar_dqn") and all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+            raise ValueError("iqn/cvar_dqn currently supports non-sequential environments only.")
+
+        if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+            from onpolicy.runner.dqn.uav_dqn_seq_runner import UAVDQNSeqRunner as Runner
+        elif all_args.algorithm_name in ("iqn", "cvar_dqn"):
+            from onpolicy.runner.iqn.uav_iqn_runner import UAVIQNRunner as Runner
+        else:
+            from onpolicy.runner.dqn.uav_dqn_runner import UAVDQNRunner as Runner
+    elif all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
         from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner
+    elif all_args.algorithm_name in ("happo", "hatrpo"):
+        from onpolicy.runner.separated.uav_runner import UAVRunner as Runner
+    elif all_args.algorithm_name == "lagppo":
+        from onpolicy.runner.lagppo.uav_lagppo_runner import UAVLagPPORunner as Runner
     elif all_args.share_policy:
         from onpolicy.runner.shared.uav_runner import UAVRunner as Runner
     else:

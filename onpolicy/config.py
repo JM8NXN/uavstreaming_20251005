@@ -158,9 +158,9 @@ def get_config():
 
     # prepare parameters
     parser.add_argument("--algorithm_name", type=str,
-                        default='mappo', choices=["rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec"])
+                        default='mappo', choices=["rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec", "idqn", "dqn", "iqn", "cvar_dqn", "lagppo"])
 
-    parser.add_argument("--experiment_name", type=str, default="proposal", help="an identifier to distinguish different experiment.")
+    parser.add_argument("--experiment_name", type=str, default="maxmin", help="an identifier to distinguish different experiment.")
     parser.add_argument("--seed", type=int, default=1, help="Random seed for numpy/torch")
     parser.add_argument("--cuda", action='store_false', default=True, help="by default True, will use GPU to train; or else will use CPU;")
     parser.add_argument("--cuda_deterministic",
@@ -282,6 +282,36 @@ def get_config():
     parser.add_argument("--use_policy_active_masks",
                         action='store_false', default=True, help="by default True, whether to mask useless data in policy loss.")
     parser.add_argument("--huber_delta", type=float, default=10.0, help=" coefficience of huber loss.")
+
+    # dqn parameters
+    parser.add_argument("--dqn_lr", type=float, default=1e-4,
+                        help="learning rate for DQN optimizer.")
+    parser.add_argument("--dqn_buffer_size", type=int, default=200000,
+                        help="replay buffer capacity for DQN.")
+    parser.add_argument("--dqn_batch_size", type=int, default=256,
+                        help="batch size for DQN updates.")
+    parser.add_argument("--dqn_learning_starts", type=int, default=10000,
+                        help="number of stored transitions before starting DQN updates.")
+    parser.add_argument("--dqn_train_interval", type=int, default=1,
+                        help="perform DQN updates every N env steps.")
+    parser.add_argument("--dqn_gradient_steps", type=int, default=1,
+                        help="number of gradient updates per DQN training step.")
+    parser.add_argument("--dqn_target_update_interval", type=int, default=1000,
+                        help="target network sync interval (in gradient steps).")
+    parser.add_argument("--dqn_eps_start", type=float, default=1.0,
+                        help="initial epsilon for epsilon-greedy exploration.")
+    parser.add_argument("--dqn_eps_end", type=float, default=0.05,
+                        help="final epsilon for epsilon-greedy exploration.")
+    parser.add_argument("--dqn_eps_decay_steps", type=int, default=2000000,
+                        help="number of env steps for linear epsilon decay.")
+    parser.add_argument("--num_quantiles", type=int, default=32,
+                        help="number of quantile atoms for IQN/QR-style value learning.")
+    parser.add_argument("--cvar_alpha", type=float, default=0.25,
+                        help="CVaR tail fraction for cvar_dqn (0,1].")
+    parser.add_argument("--stall_rate_target", type=float, default=0.10,
+                        help="target stall rate for lagrangian PPO style optimization.")
+    parser.add_argument("--lambda_lr", type=float, default=1e-3,
+                        help="learning rate for lagrangian multiplier update.")
 
     # run parameters
     parser.add_argument("--use_linear_lr_decay", action='store_true',

@@ -11,7 +11,7 @@ scenarios="chicago"
 movement_mode="ts"     # "mix", "sweep", "ts", "es"
 
 # num_agents=4
-algo="rmappo"               # "mappo" or "ippo"
+algo="dqn"               # "mappo" or "ippo"
 exp="eq-div-rb-seq"          # "non-relay", "non-tile-split", "max-rate", "eq-div-rb-seq"
 seed_max=5
 

@@ -20,10 +20,12 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         self.alloc_agent_idx = self.n_uavs
 
         self.alpha_min = 1.0
-        self.alpha_max = float(getattr(args, "alpha_max", 20.0))
+        self.alpha_max = 1.0
+        # self.alpha_max = float(getattr(args, "alpha_max", 20.0))
         if self.alpha_max < self.alpha_min:
             self.alpha_max = self.alpha_min
-        self.alpha_bins = int(getattr(args, "alpha_bins", 5))
+        # self.alpha_bins = int(getattr(args, "alpha_bins", 5))
+        self.alpha_bins = 1
         self.alpha_bins = max(self.alpha_bins, 2)
 
         self.alpha_fairness_current = self.alpha_min
@@ -35,7 +37,8 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         self._qp_obs_after_step = None
 
         # Heterogeneous spaces: QP agents keep existing obs/action; allocator has dedicated ones.
-        self.alloc_obs_dim = 5 * self.n_uavs
+        qp_obs_dim = int(self.observation_space[0].shape[0])
+        self.alloc_obs_dim = qp_obs_dim * self.n_uavs
         alloc_obs_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
@@ -131,16 +134,10 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         return tau, achieved_r, True, best_relay, relay_mode
 
     def _get_allocator_obs(self):
-        uav_x = self.uav_positions[:, 0] / max(self.area_length, self.eps)
-        uav_y = self.uav_positions[:, 1] / max(self.area_width, self.eps)
-        uav_z = self.uav_positions[:, 2] / max(self.z_UAV_upper, self.eps)
-        pilot_x = self.pilot_positions[:, 0] / max(self.area_length, self.eps)
-        pilot_y = self.pilot_positions[:, 1] / max(self.area_width, self.eps)
-
-        uav_xyz = np.stack([uav_x, uav_y, uav_z], axis=1).reshape(-1)
-        pilot_xy = np.stack([pilot_x, pilot_y], axis=1).reshape(-1)
-        obs = np.concatenate([uav_xyz, pilot_xy], axis=0)
-        return obs.astype(np.float32)
+        # Allocator observes the complete set of QP-agent observations.
+        # Shape: (n_uavs, qp_obs_dim) -> flatten to (n_uavs * qp_obs_dim,)
+        qp_obs = super()._get_obs().astype(np.float32)
+        return qp_obs.reshape(-1)
 
     def _compose_full_obs(self, qp_obs, alloc_obs):
         obs = [np.asarray(qp_obs[i], dtype=np.float32) for i in range(self.n_uavs)]

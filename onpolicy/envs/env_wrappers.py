@@ -152,6 +152,21 @@ def worker(remote, parent_remote, env_fn_wrapper):
                     ob = env.reset()
 
             remote.send((ob, reward, done, info))
+        elif cmd == 'reset_allocator':
+            ob = env.reset_allocator()
+            remote.send(ob)
+        elif cmd == 'step_allocator':
+            ob = env.step_allocator(data)
+            remote.send(ob)
+        elif cmd == 'step_qp':
+            ob, reward, done, info = env.step_qp(data)
+            if 'bool' in done.__class__.__name__:
+                if done:
+                    ob = env.reset_allocator()
+            else:
+                if np.all(done):
+                    ob = env.reset_allocator()
+            remote.send((ob, reward, done, info))
         elif cmd == 'reset':
             ob = env.reset()
             remote.send((ob))
@@ -270,6 +285,25 @@ class SubprocVecEnv(ShareVecEnv):
             remote.send(('reset', None))
         obs = [remote.recv() for remote in self.remotes]
         return np.stack(obs)
+
+    def reset_allocator(self):
+        for remote in self.remotes:
+            remote.send(('reset_allocator', None))
+        obs = [remote.recv() for remote in self.remotes]
+        return np.stack(obs)
+
+    def step_allocator(self, allocator_actions):
+        for remote, action in zip(self.remotes, allocator_actions):
+            remote.send(('step_allocator', action))
+        obs = [remote.recv() for remote in self.remotes]
+        return np.stack(obs)
+
+    def step_qp(self, qp_actions):
+        for remote, action in zip(self.remotes, qp_actions):
+            remote.send(('step_qp', action))
+        results = [remote.recv() for remote in self.remotes]
+        obs, rews, dones, infos = zip(*results)
+        return np.stack(obs), np.stack(rews), np.stack(dones), infos
 
 
     def reset_task(self):
@@ -687,6 +721,27 @@ class DummyVecEnv(ShareVecEnv):
     def reset(self):
         obs = [env.reset() for env in self.envs]
         return np.array(obs)
+
+    def reset_allocator(self):
+        obs = [env.reset_allocator() for env in self.envs]
+        return np.stack(obs)
+
+    def step_allocator(self, allocator_actions):
+        obs = [env.step_allocator(a) for (a, env) in zip(allocator_actions, self.envs)]
+        return np.stack(obs)
+
+    def step_qp(self, qp_actions):
+        results = [env.step_qp(a) for (a, env) in zip(qp_actions, self.envs)]
+        obs, rews, dones, infos = zip(*results)
+        obs = list(obs)
+        for (i, done) in enumerate(dones):
+            if 'bool' in done.__class__.__name__:
+                if done:
+                    obs[i] = self.envs[i].reset_allocator()
+            else:
+                if np.all(done):
+                    obs[i] = self.envs[i].reset_allocator()
+        return np.stack(obs), np.stack(rews), np.stack(dones), infos
 
     def close(self):
         for env in self.envs:

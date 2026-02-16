@@ -1,0 +1,16 @@
+from onpolicy.envs.uav.core import UAVStreamCoreEnv, VariantSpec
+
+
+class UAVStreamMaxminQPEnv(UAVStreamCoreEnv):
+    def __init__(self, args, **kwargs):
+        super().__init__(
+            args,
+            variant_spec=VariantSpec(
+                share_mode="maxmin",
+                relay_enabled=True,
+                encoding_mode="single_qp",
+                obs_mode="full",
+                share_attr="rb_share_last",
+            ),
+            **kwargs,
+        )
