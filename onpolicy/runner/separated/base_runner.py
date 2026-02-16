@@ -96,9 +96,6 @@ class Runner(object):
                         device = self.device)
             self.policy.append(po)
 
-        if self.model_dir is not None:
-            self.restore()
-
         self.trainer = []
         self.buffer = []
         for agent_id in range(self.num_agents):
@@ -112,6 +109,9 @@ class Runner(object):
                                        self.envs.action_space[agent_id])
             self.buffer.append(bu)
             self.trainer.append(tr)
+
+        if self.model_dir is not None:
+            self.restore()
             
     def run(self):
         raise NotImplementedError
@@ -134,15 +134,24 @@ class Runner(object):
                                                                 self.buffer[agent_id].masks[-1])
             next_value = _t2n(next_value)
             self.buffer[agent_id].compute_returns(next_value, self.trainer[agent_id].value_normalizer)
+            if self.algorithm_name == "lagppo":
+                next_cost_value = self.trainer[agent_id].get_cost_values(
+                    self.buffer[agent_id].share_obs[-1],
+                    self.buffer[agent_id].rnn_states_critic[-1],
+                    self.buffer[agent_id].masks[-1],
+                )
+                next_cost_value = _t2n(next_cost_value)
+                self.buffer[agent_id].compute_cost_returns(next_cost_value, self.trainer[agent_id].cost_value_normalizer)
 
     def train(self):
-        train_infos = []
+        train_infos = [None for _ in range(self.num_agents)]
         # random update order
 
         action_dim=self.buffer[0].actions.shape[-1]
         factor = np.ones((self.episode_length, self.n_rollout_threads, 1), dtype=np.float32)
 
         for agent_id in torch.randperm(self.num_agents):
+            agent_id = int(agent_id)
             self.trainer[agent_id].prep_training()
             self.buffer[agent_id].update_factor(factor)
             available_actions = None if self.buffer[agent_id].available_actions is None \
@@ -180,7 +189,7 @@ class Runner(object):
                                                             self.buffer[agent_id].active_masks[:-1].reshape(-1, *self.buffer[agent_id].active_masks.shape[2:]))
 
             factor = factor*_t2n(torch.prod(torch.exp(new_actions_logprob-old_actions_logprob),dim=-1).reshape(self.episode_length,self.n_rollout_threads,1))
-            train_infos.append(train_info)      
+            train_infos[agent_id] = train_info
             self.buffer[agent_id].after_update()
 
         return train_infos
@@ -191,19 +200,40 @@ class Runner(object):
             torch.save(policy_actor.state_dict(), str(self.save_dir) + "/actor_agent" + str(agent_id) + ".pt")
             policy_critic = self.trainer[agent_id].policy.critic
             torch.save(policy_critic.state_dict(), str(self.save_dir) + "/critic_agent" + str(agent_id) + ".pt")
+            if self.algorithm_name == "lagppo":
+                torch.save(
+                    self.trainer[agent_id].cost_critic.state_dict(),
+                    str(self.save_dir) + "/cost_critic_agent" + str(agent_id) + ".pt",
+                )
+                if self.trainer[agent_id]._use_valuenorm and self.trainer[agent_id].cost_value_normalizer is not None:
+                    torch.save(
+                        self.trainer[agent_id].cost_value_normalizer.state_dict(),
+                        str(self.save_dir) + "/cost_vnorm_agent" + str(agent_id) + ".pt",
+                    )
             if self.trainer[agent_id]._use_valuenorm:
                 policy_vnrom = self.trainer[agent_id].value_normalizer
                 torch.save(policy_vnrom.state_dict(), str(self.save_dir) + "/vnrom_agent" + str(agent_id) + ".pt")
 
     def restore(self):
         for agent_id in range(self.num_agents):
-            policy_actor_state_dict = torch.load(str(self.model_dir) + '/actor_agent' + str(agent_id) + '.pt')
+            policy_actor_state_dict = torch.load(str(self.model_dir) + '/actor_agent' + str(agent_id) + '.pt', map_location=self.device)
             self.policy[agent_id].actor.load_state_dict(policy_actor_state_dict)
-            policy_critic_state_dict = torch.load(str(self.model_dir) + '/critic_agent' + str(agent_id) + '.pt')
+            policy_critic_state_dict = torch.load(str(self.model_dir) + '/critic_agent' + str(agent_id) + '.pt', map_location=self.device)
             self.policy[agent_id].critic.load_state_dict(policy_critic_state_dict)
+            if self.algorithm_name == "lagppo":
+                cost_critic_path = str(self.model_dir) + '/cost_critic_agent' + str(agent_id) + '.pt'
+                if os.path.exists(cost_critic_path):
+                    cost_critic_state_dict = torch.load(cost_critic_path, map_location=self.device)
+                    self.trainer[agent_id].cost_critic.load_state_dict(cost_critic_state_dict)
+                cost_vnorm_path = str(self.model_dir) + '/cost_vnorm_agent' + str(agent_id) + '.pt'
+                if self.trainer[agent_id]._use_valuenorm and self.trainer[agent_id].cost_value_normalizer is not None and os.path.exists(cost_vnorm_path):
+                    cost_vnorm_state_dict = torch.load(cost_vnorm_path, map_location=self.device)
+                    self.trainer[agent_id].cost_value_normalizer.load_state_dict(cost_vnorm_state_dict)
             if self.trainer[agent_id]._use_valuenorm:
-                policy_vnrom_state_dict = torch.load(str(self.model_dir) + '/vnrom_agent' + str(agent_id) + '.pt')
-                self.trainer[agent_id].value_normalizer.load_state_dict(policy_vnrom_state_dict)
+                vnorm_path = str(self.model_dir) + '/vnrom_agent' + str(agent_id) + '.pt'
+                if os.path.exists(vnorm_path):
+                    policy_vnrom_state_dict = torch.load(vnorm_path, map_location=self.device)
+                    self.trainer[agent_id].value_normalizer.load_state_dict(policy_vnrom_state_dict)
 
     def log_train(self, train_infos, total_num_steps): 
         for agent_id in range(self.num_agents):

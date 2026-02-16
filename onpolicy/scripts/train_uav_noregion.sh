@@ -2,7 +2,7 @@
 
 # 対象の環境と移動モード
 env="non-tile-split"
-# movement_mode="shuffle"
+# movement_mode can be "sweep", "es", "ts", or "mix"
 movement_mode="sweep"
 
 scenario="uav"

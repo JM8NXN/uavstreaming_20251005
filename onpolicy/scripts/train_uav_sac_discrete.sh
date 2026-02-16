@@ -7,15 +7,30 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 env="uavstream-sac-discrete"
 scenario="chicago"
-movement_mode="shuffle"
 algo="sac_discrete"
 exp="eq-div"           # MultiDiscrete action space
 num_agents=4
-seed_max=3
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "Usage: $0 <movement_mode:{sweep|es|ts|mix}> [seed_max]" >&2
+    exit 1
+fi
+
+movement_mode="$1"
+case "${movement_mode}" in
+    sweep|es|ts|mix) ;;
+    *)
+        echo "[ERROR] invalid movement_mode: ${movement_mode}" >&2
+        echo "Allowed movement modes: sweep, es, ts, mix" >&2
+        exit 2
+        ;;
+esac
+
+seed_max="${2:-3}"
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
 
-echo "[SAC-Discrete] scenario=${scenario}, exp=${exp}, seeds=1..${seed_max}"
+echo "[SAC-Discrete] scenario=${scenario}, movement_mode=${movement_mode}, exp=${exp}, seeds=1..${seed_max}"
 
 for seed in $(seq 1 "${seed_max}"); do
     echo "→ seed ${seed}"

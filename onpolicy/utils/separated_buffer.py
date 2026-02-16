@@ -17,6 +17,8 @@ class SeparatedReplayBuffer(object):
         self.recurrent_N = args.recurrent_N
         self.gamma = args.gamma
         self.gae_lambda = args.gae_lambda
+        self.cost_gae_lambda = args.cost_gae_lambda if float(getattr(args, "cost_gae_lambda", -1.0)) > 0.0 else args.gae_lambda
+        self.algo = getattr(args, "algorithm_name", "")
         self._use_gae = args.use_gae
         self._use_popart = args.use_popart
         self._use_valuenorm = args.use_valuenorm
@@ -39,6 +41,8 @@ class SeparatedReplayBuffer(object):
 
         self.value_preds = np.zeros((self.episode_length + 1, self.n_rollout_threads, 1), dtype=np.float32)
         self.returns = np.zeros((self.episode_length + 1, self.n_rollout_threads, 1), dtype=np.float32)
+        self.cost_value_preds = np.zeros_like(self.value_preds)
+        self.cost_returns = np.zeros_like(self.value_preds)
         
         if act_space.__class__.__name__ == 'Discrete':
             self.available_actions = np.ones((self.episode_length + 1, self.n_rollout_threads, act_space.n), dtype=np.float32)
@@ -50,6 +54,7 @@ class SeparatedReplayBuffer(object):
         self.actions = np.zeros((self.episode_length, self.n_rollout_threads, act_shape), dtype=np.float32)
         self.action_log_probs = np.zeros((self.episode_length, self.n_rollout_threads, act_shape), dtype=np.float32)
         self.rewards = np.zeros((self.episode_length, self.n_rollout_threads, 1), dtype=np.float32)
+        self.costs = np.zeros_like(self.rewards)
         
         self.masks = np.ones((self.episode_length + 1, self.n_rollout_threads, 1), dtype=np.float32)
         self.bad_masks = np.ones_like(self.masks)
@@ -63,7 +68,8 @@ class SeparatedReplayBuffer(object):
         self.factor = factor.copy()
 
     def insert(self, share_obs, obs, rnn_states, rnn_states_critic, actions, action_log_probs,
-               value_preds, rewards, masks, bad_masks=None, active_masks=None, available_actions=None):
+               value_preds, rewards, masks, bad_masks=None, active_masks=None, available_actions=None,
+               costs=None, cost_value_preds=None):
         self.share_obs[self.step + 1] = share_obs.copy()
         self.obs[self.step + 1] = obs.copy()
         self.rnn_states[self.step + 1] = rnn_states.copy()
@@ -72,6 +78,14 @@ class SeparatedReplayBuffer(object):
         self.action_log_probs[self.step] = action_log_probs.copy()
         self.value_preds[self.step] = value_preds.copy()
         self.rewards[self.step] = rewards.copy()
+        if costs is not None:
+            self.costs[self.step] = costs.copy()
+        else:
+            self.costs[self.step].fill(0.0)
+        if cost_value_preds is not None:
+            self.cost_value_preds[self.step] = cost_value_preds.copy()
+        else:
+            self.cost_value_preds[self.step].fill(0.0)
         self.masks[self.step + 1] = masks.copy()
         if bad_masks is not None:
             self.bad_masks[self.step + 1] = bad_masks.copy()
@@ -83,7 +97,8 @@ class SeparatedReplayBuffer(object):
         self.step = (self.step + 1) % self.episode_length
 
     def chooseinsert(self, share_obs, obs, rnn_states, rnn_states_critic, actions, action_log_probs,
-                     value_preds, rewards, masks, bad_masks=None, active_masks=None, available_actions=None):
+                     value_preds, rewards, masks, bad_masks=None, active_masks=None, available_actions=None,
+                     costs=None, cost_value_preds=None):
         self.share_obs[self.step] = share_obs.copy()
         self.obs[self.step] = obs.copy()
         self.rnn_states[self.step + 1] = rnn_states.copy()
@@ -92,6 +107,14 @@ class SeparatedReplayBuffer(object):
         self.action_log_probs[self.step] = action_log_probs.copy()
         self.value_preds[self.step] = value_preds.copy()
         self.rewards[self.step] = rewards.copy()
+        if costs is not None:
+            self.costs[self.step] = costs.copy()
+        else:
+            self.costs[self.step].fill(0.0)
+        if cost_value_preds is not None:
+            self.cost_value_preds[self.step] = cost_value_preds.copy()
+        else:
+            self.cost_value_preds[self.step].fill(0.0)
         self.masks[self.step + 1] = masks.copy()
         if bad_masks is not None:
             self.bad_masks[self.step + 1] = bad_masks.copy()
@@ -107,6 +130,8 @@ class SeparatedReplayBuffer(object):
         self.obs[0] = self.obs[-1].copy()
         self.rnn_states[0] = self.rnn_states[-1].copy()
         self.rnn_states_critic[0] = self.rnn_states_critic[-1].copy()
+        self.cost_value_preds[0] = self.cost_value_preds[-1].copy()
+        self.cost_returns[0] = self.cost_returns[-1].copy()
         self.masks[0] = self.masks[-1].copy()
         self.bad_masks[0] = self.bad_masks[-1].copy()
         self.active_masks[0] = self.active_masks[-1].copy()
@@ -116,6 +141,8 @@ class SeparatedReplayBuffer(object):
     def chooseafter_update(self):
         self.rnn_states[0] = self.rnn_states[-1].copy()
         self.rnn_states_critic[0] = self.rnn_states_critic[-1].copy()
+        self.cost_value_preds[0] = self.cost_value_preds[-1].copy()
+        self.cost_returns[0] = self.cost_returns[-1].copy()
         self.masks[0] = self.masks[-1].copy()
         self.bad_masks[0] = self.bad_masks[-1].copy()
 
@@ -166,7 +193,64 @@ class SeparatedReplayBuffer(object):
                 for step in reversed(range(self.rewards.shape[0])):
                     self.returns[step] = self.returns[step + 1] * self.gamma * self.masks[step + 1] + self.rewards[step]
 
-    def feed_forward_generator(self, advantages, num_mini_batch=None, mini_batch_size=None):
+    def compute_cost_returns(self, next_cost_value, value_normalizer=None):
+        """
+        Compute cost returns for lagrangian PPO.
+        """
+        gae_lambda = self.cost_gae_lambda
+        if self._use_proper_time_limits:
+            if self._use_gae:
+                self.cost_value_preds[-1] = next_cost_value
+                gae = 0
+                for step in reversed(range(self.costs.shape[0])):
+                    if self._use_popart or self._use_valuenorm:
+                        delta = self.costs[step] + self.gamma * value_normalizer.denormalize(
+                            self.cost_value_preds[step + 1]
+                        ) * self.masks[step + 1] - value_normalizer.denormalize(self.cost_value_preds[step])
+                        gae = delta + self.gamma * gae_lambda * self.masks[step + 1] * gae
+                        gae = gae * self.bad_masks[step + 1]
+                        self.cost_returns[step] = gae + value_normalizer.denormalize(self.cost_value_preds[step])
+                    else:
+                        delta = self.costs[step] + self.gamma * self.cost_value_preds[step + 1] * self.masks[step + 1] - \
+                                self.cost_value_preds[step]
+                        gae = delta + self.gamma * gae_lambda * self.masks[step + 1] * gae
+                        gae = gae * self.bad_masks[step + 1]
+                        self.cost_returns[step] = gae + self.cost_value_preds[step]
+            else:
+                self.cost_returns[-1] = next_cost_value
+                for step in reversed(range(self.costs.shape[0])):
+                    if self._use_popart or self._use_valuenorm:
+                        self.cost_returns[step] = (
+                            self.cost_returns[step + 1] * self.gamma * self.masks[step + 1] + self.costs[step]
+                        ) * self.bad_masks[step + 1] + (1 - self.bad_masks[step + 1]) * value_normalizer.denormalize(
+                            self.cost_value_preds[step]
+                        )
+                    else:
+                        self.cost_returns[step] = (
+                            self.cost_returns[step + 1] * self.gamma * self.masks[step + 1] + self.costs[step]
+                        ) * self.bad_masks[step + 1] + (1 - self.bad_masks[step + 1]) * self.cost_value_preds[step]
+        else:
+            if self._use_gae:
+                self.cost_value_preds[-1] = next_cost_value
+                gae = 0
+                for step in reversed(range(self.costs.shape[0])):
+                    if self._use_popart or self._use_valuenorm:
+                        delta = self.costs[step] + self.gamma * value_normalizer.denormalize(
+                            self.cost_value_preds[step + 1]
+                        ) * self.masks[step + 1] - value_normalizer.denormalize(self.cost_value_preds[step])
+                        gae = delta + self.gamma * gae_lambda * self.masks[step + 1] * gae
+                        self.cost_returns[step] = gae + value_normalizer.denormalize(self.cost_value_preds[step])
+                    else:
+                        delta = self.costs[step] + self.gamma * self.cost_value_preds[step + 1] * self.masks[step + 1] - \
+                                self.cost_value_preds[step]
+                        gae = delta + self.gamma * gae_lambda * self.masks[step + 1] * gae
+                        self.cost_returns[step] = gae + self.cost_value_preds[step]
+            else:
+                self.cost_returns[-1] = next_cost_value
+                for step in reversed(range(self.costs.shape[0])):
+                    self.cost_returns[step] = self.cost_returns[step + 1] * self.gamma * self.masks[step + 1] + self.costs[step]
+
+    def feed_forward_generator(self, advantages, num_mini_batch=None, mini_batch_size=None, cost_advantages=None):
         episode_length, n_rollout_threads = self.rewards.shape[0:2]
         batch_size = n_rollout_threads * episode_length
 
@@ -198,6 +282,11 @@ class SeparatedReplayBuffer(object):
             # factor = self.factor.reshape(-1,1)
             factor = self.factor.reshape(-1, self.factor.shape[-1])
         advantages = advantages.reshape(-1, 1)
+        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        if is_lagppo:
+            cost_value_preds = self.cost_value_preds[:-1].reshape(-1, 1)
+            cost_returns = self.cost_returns[:-1].reshape(-1, 1)
+            cost_advantages = cost_advantages.reshape(-1, 1)
 
         for indices in sampler:
             # obs size [T+1 N Dim]-->[T N Dim]-->[T*N,Dim]-->[index,Dim]
@@ -220,13 +309,24 @@ class SeparatedReplayBuffer(object):
             else:
                 adv_targ = advantages[indices]
 
+            if is_lagppo:
+                cost_value_preds_batch = cost_value_preds[indices]
+                cost_return_batch = cost_returns[indices]
+                cost_adv_targ = cost_advantages[indices]
+
             if self.factor is None:
-                yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
+                if is_lagppo:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ
+                else:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
             else:
                 factor_batch = factor[indices]
-                yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
+                if is_lagppo:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ, factor_batch
+                else:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
 
-    def naive_recurrent_generator(self, advantages, num_mini_batch):
+    def naive_recurrent_generator(self, advantages, num_mini_batch, cost_advantages=None):
         n_rollout_threads = self.rewards.shape[1]
         assert n_rollout_threads >= num_mini_batch, (
             "PPO requires the number of processes ({}) "
@@ -234,6 +334,11 @@ class SeparatedReplayBuffer(object):
             "PPO mini batches ({}).".format(n_rollout_threads, num_mini_batch))
         num_envs_per_batch = n_rollout_threads // num_mini_batch
         perm = torch.randperm(n_rollout_threads).numpy()
+        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        if is_lagppo:
+            cost_value_preds = self.cost_value_preds.reshape(-1, n_rollout_threads, 1)
+            cost_returns = self.cost_returns.reshape(-1, n_rollout_threads, 1)
+            cost_advantages = cost_advantages.reshape(-1, n_rollout_threads, 1)
         for start_ind in range(0, n_rollout_threads, num_envs_per_batch):
             share_obs_batch = []
             obs_batch = []
@@ -248,6 +353,9 @@ class SeparatedReplayBuffer(object):
             old_action_log_probs_batch = []
             adv_targ = []
             factor_batch = []
+            cost_value_preds_batch = []
+            cost_return_batch = []
+            cost_adv_targ = []
             for offset in range(num_envs_per_batch):
                 ind = perm[start_ind + offset]
                 share_obs_batch.append(self.share_obs[:-1, ind])
@@ -265,6 +373,10 @@ class SeparatedReplayBuffer(object):
                 adv_targ.append(advantages[:, ind])
                 if self.factor is not None:
                     factor_batch.append(self.factor[:,ind])
+                if is_lagppo:
+                    cost_value_preds_batch.append(cost_value_preds[:-1, ind])
+                    cost_return_batch.append(cost_returns[:-1, ind])
+                    cost_adv_targ.append(cost_advantages[:, ind])
 
             # [N[T, dim]]
             T, N = self.episode_length, num_envs_per_batch
@@ -282,6 +394,10 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = np.stack(active_masks_batch, 1)
             old_action_log_probs_batch = np.stack(old_action_log_probs_batch, 1)
             adv_targ = np.stack(adv_targ, 1)
+            if is_lagppo:
+                cost_value_preds_batch = np.stack(cost_value_preds_batch, 1)
+                cost_return_batch = np.stack(cost_return_batch, 1)
+                cost_adv_targ = np.stack(cost_adv_targ, 1)
 
             # States is just a (N, -1) from_numpy [N[1,dim]]
             rnn_states_batch = np.stack(rnn_states_batch, 1).reshape(N, *self.rnn_states.shape[2:])
@@ -303,12 +419,22 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = _flatten(T, N, active_masks_batch)
             old_action_log_probs_batch = _flatten(T, N, old_action_log_probs_batch)
             adv_targ = _flatten(T, N, adv_targ)
+            if is_lagppo:
+                cost_value_preds_batch = _flatten(T, N, cost_value_preds_batch)
+                cost_return_batch = _flatten(T, N, cost_return_batch)
+                cost_adv_targ = _flatten(T, N, cost_adv_targ)
             if self.factor is not None:
-                yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
+                if is_lagppo:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ, factor_batch
+                else:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
             else:
-                yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
+                if is_lagppo:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ
+                else:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
 
-    def recurrent_generator(self, advantages, num_mini_batch, data_chunk_length):
+    def recurrent_generator(self, advantages, num_mini_batch, data_chunk_length, cost_advantages=None):
         episode_length, n_rollout_threads = self.rewards.shape[0:2]
         batch_size = n_rollout_threads * episode_length
         data_chunks = batch_size // data_chunk_length  # [C=r*T/L]
@@ -335,6 +461,11 @@ class SeparatedReplayBuffer(object):
         advantages = _cast(advantages)
         value_preds = _cast(self.value_preds[:-1])
         returns = _cast(self.returns[:-1])
+        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        if is_lagppo:
+            cost_value_preds = _cast(self.cost_value_preds[:-1])
+            cost_returns = _cast(self.cost_returns[:-1])
+            cost_advantages = _cast(cost_advantages)
         masks = _cast(self.masks[:-1])
         active_masks = _cast(self.active_masks[:-1])
         if self.factor is not None:
@@ -361,6 +492,9 @@ class SeparatedReplayBuffer(object):
             old_action_log_probs_batch = []
             adv_targ = []
             factor_batch = []
+            cost_value_preds_batch = []
+            cost_return_batch = []
+            cost_adv_targ = []
             for index in indices:
                 ind = index * data_chunk_length
                 # size [T+1 N M Dim]-->[T N Dim]-->[N T Dim]-->[T*N,Dim]-->[L,Dim]
@@ -375,6 +509,10 @@ class SeparatedReplayBuffer(object):
                 active_masks_batch.append(active_masks[ind:ind+data_chunk_length])
                 old_action_log_probs_batch.append(action_log_probs[ind:ind+data_chunk_length])
                 adv_targ.append(advantages[ind:ind+data_chunk_length])
+                if is_lagppo:
+                    cost_value_preds_batch.append(cost_value_preds[ind:ind+data_chunk_length])
+                    cost_return_batch.append(cost_returns[ind:ind+data_chunk_length])
+                    cost_adv_targ.append(cost_advantages[ind:ind+data_chunk_length])
                 # size [T+1 N Dim]-->[T N Dim]-->[T*N,Dim]-->[1,Dim]
                 rnn_states_batch.append(rnn_states[ind])
                 rnn_states_critic_batch.append(rnn_states_critic[ind])
@@ -397,6 +535,10 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = np.stack(active_masks_batch)
             old_action_log_probs_batch = np.stack(old_action_log_probs_batch)
             adv_targ = np.stack(adv_targ)
+            if is_lagppo:
+                cost_value_preds_batch = np.stack(cost_value_preds_batch)
+                cost_return_batch = np.stack(cost_return_batch)
+                cost_adv_targ = np.stack(cost_adv_targ)
 
             # States is just a (N, -1) from_numpy
             rnn_states_batch = np.stack(rnn_states_batch).reshape(N, *self.rnn_states.shape[2:])
@@ -418,7 +560,17 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = _flatten(L, N, active_masks_batch)
             old_action_log_probs_batch = _flatten(L, N, old_action_log_probs_batch)
             adv_targ = _flatten(L, N, adv_targ)
+            if is_lagppo:
+                cost_value_preds_batch = _flatten(L, N, cost_value_preds_batch)
+                cost_return_batch = _flatten(L, N, cost_return_batch)
+                cost_adv_targ = _flatten(L, N, cost_adv_targ)
             if self.factor is not None:
-                yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
+                if is_lagppo:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ, factor_batch
+                else:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
             else:
-                yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
+                if is_lagppo:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ
+                else:
+                    yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch

@@ -7,7 +7,7 @@ set -euo pipefail
 
 # ======= 基本パラメータ（学習時と同じに揃える） =======
 env="proposal"              # "non-tile-split" "non-relay" "proposal"
-movement_mode="sweep"       # "shuffle" or "sweep"
+movement_mode="sweep"       # "sweep", "es", "ts", or "mix"
 scenario="uav"
 num_landmarks=3
 num_agents=5

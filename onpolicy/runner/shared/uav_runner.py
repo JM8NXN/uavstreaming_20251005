@@ -50,12 +50,12 @@ class UAVRunner(Runner):
 
             for step in range(self.episode_length):
                 # Sample actions
-                values, actions, action_log_probs, rnn_states, rnn_states_critic, actions_env = self.collect(step)
+                values, actions, action_log_probs, rnn_states, rnn_states_critic, actions_env, cost_values = self.collect(step)
                     
                 # Obser reward and next obs
                 obs, rewards, dones, infos = self.envs.step(actions_env)
 
-                data = obs, rewards, dones, infos, values, actions, action_log_probs, rnn_states, rnn_states_critic
+                data = obs, rewards, dones, infos, values, actions, action_log_probs, rnn_states, rnn_states_critic, cost_values
 
                 # insert data into buffer
                 self.insert(data)
@@ -148,6 +148,15 @@ class UAVRunner(Runner):
         action_log_probs = np.array(np.split(_t2n(action_log_prob), self.n_rollout_threads))
         rnn_states = np.array(np.split(_t2n(rnn_states), self.n_rollout_threads))
         rnn_states_critic = np.array(np.split(_t2n(rnn_states_critic), self.n_rollout_threads))
+        if self.algorithm_name == "lagppo":
+            cost_value = self.trainer.get_cost_values(
+                np.concatenate(self.buffer.share_obs[step]),
+                np.concatenate(self.buffer.rnn_states_critic[step]),
+                np.concatenate(self.buffer.masks[step]),
+            )
+            cost_values = np.array(np.split(_t2n(cost_value), self.n_rollout_threads))
+        else:
+            cost_values = None
         # rearrange action
         if self.envs.action_space[0].__class__.__name__ == 'MultiDiscrete':
             actions_env = actions
@@ -158,10 +167,22 @@ class UAVRunner(Runner):
         else:
             raise NotImplementedError
 
-        return values, actions, action_log_probs, rnn_states, rnn_states_critic, actions_env
+        return values, actions, action_log_probs, rnn_states, rnn_states_critic, actions_env, cost_values
+
+    @staticmethod
+    def _extract_cost_from_info(info):
+        if isinstance(info, dict):
+            if "stall_rate_qp" in info:
+                return float(info["stall_rate_qp"])
+            stall_flags = info.get("stall_flags_qp", None)
+            if stall_flags is not None:
+                sf = np.asarray(stall_flags, dtype=np.float32).reshape(-1)
+                if sf.size > 0:
+                    return float(np.mean(sf))
+        return 0.0
 
     def insert(self, data):
-        raw_obs, rewards, dones, infos, values, actions, action_log_probs, rnn_states, rnn_states_critic = data
+        raw_obs, rewards, dones, infos, values, actions, action_log_probs, rnn_states, rnn_states_critic, cost_values = data
         obs = np.stack([np.stack(o, axis=0) for o in raw_obs], axis=0).astype(np.float32)
 
         rnn_states[dones == True] = np.zeros(((dones == True).sum(), self.recurrent_N, self.hidden_size), dtype=np.float32)
@@ -175,7 +196,26 @@ class UAVRunner(Runner):
         else:
             share_obs = obs
 
-        self.buffer.insert(share_obs, obs, rnn_states, rnn_states_critic, actions, action_log_probs, values, rewards, masks)
+        costs = np.zeros((self.n_rollout_threads, self.num_agents, 1), dtype=np.float32)
+        for t_idx, info in enumerate(infos):
+            costs[t_idx, :, 0] = self._extract_cost_from_info(info)
+
+        if cost_values is None:
+            cost_values = np.zeros_like(values, dtype=np.float32)
+
+        self.buffer.insert(
+            share_obs,
+            obs,
+            rnn_states,
+            rnn_states_critic,
+            actions,
+            action_log_probs,
+            values,
+            rewards,
+            masks,
+            costs=costs,
+            cost_value_preds=cost_values,
+        )
 
     @torch.no_grad()
     def eval(self, total_num_steps):

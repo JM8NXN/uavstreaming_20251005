@@ -212,6 +212,10 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         stats["alpha_mean"] = self.stats_alpha_sum / float(max(self.stats_alpha_count, 1))
         stats["allocator_reward"] = self.stats_allocator_reward / float(max(self.steps, 1))
         info["stats"] = stats
+        if "stall_flags_qp" in info:
+            info["stall_flags_qp"] = np.asarray(info["stall_flags_qp"], dtype=np.float32)
+        if "stall_rate_qp" in info:
+            info["stall_rate_qp"] = float(info["stall_rate_qp"])
         info["individual_reward"] = reward_all[:, 0].copy()
 
         self._await_qp_stage = False

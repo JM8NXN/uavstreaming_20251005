@@ -269,7 +269,6 @@ class UAVStreamCoreEnv(gym.Env):
         self.sweep_lane_x  = np.zeros(self.n_uavs, dtype=float)  # 各UAVのレーンx
         self.sweep_dir_up  = np.ones (self.n_uavs, dtype=bool)   # True: +y（上向き）        
         self.uav_destination = np.zeros((self.n_uavs, 3))
-        self._shuffle_speed = np.zeros(self.n_uavs)
 
         self.hotspot_types   = None        # 各UAVのパターン種別 "ES" / "Contour"
         self.hotspot_centers = None        # (n_uavs, 2)
@@ -391,6 +390,7 @@ class UAVStreamCoreEnv(gym.Env):
         self.total_transmission_rate = self._link_capacity_last.copy()
         self.stats_transmission_rate += float(np.sum(self.total_transmission_rate))
         self.reward.fill(0.0)
+        stall_flags_qp = np.zeros(self.n_uavs, dtype=np.float32)
 
         if self.encoding_mode == "single_qp":
             acts = np.asarray(actions, dtype=np.int64)
@@ -405,6 +405,7 @@ class UAVStreamCoreEnv(gym.Env):
             required = br_tile * float(self.n_all_tiles)
 
             stall = self.total_transmission_rate < required
+            stall_flags_qp = stall.astype(np.float32, copy=False)
             if np.any(stall):
                 self.reward[stall] -= self.stall_penalty
                 self.stats_stall_penalty += float(np.count_nonzero(stall)) * float(self.stall_penalty)
@@ -476,6 +477,7 @@ class UAVStreamCoreEnv(gym.Env):
                     self.reward[uav_index] -= self.stall_penalty
                     self.stats_stall_penalty += self.stall_penalty
                     self.prev_stall_flag_obs[uav_index] = 1.0
+                    stall_flags_qp[uav_index] = 1.0
                     continue
 
                 self.stats_n_sent_tiles += 1
@@ -525,11 +527,14 @@ class UAVStreamCoreEnv(gym.Env):
         self.steps += 1 
         episode_finished = bool(self.steps >= self.episode_limit)
         done_n = self._get_done()
+        stall_rate_qp = float(np.mean(stall_flags_qp)) if self.n_uavs > 0 else 0.0
         info_n = {
             "stats": self.get_stats(),
             "individual_reward": self.reward.copy(),      # shape (n_agents,)
-            "episode_done": episode_finished
-            }
+            "episode_done": episode_finished,
+            "stall_flags_qp": stall_flags_qp.copy(),
+            "stall_rate_qp": stall_rate_qp,
+        }
 
         self.p2u_distance_prev = self.p2u_distance.copy()
         self.u2u_distance_prev = self.u2u_distance.copy()
@@ -753,58 +758,13 @@ class UAVStreamCoreEnv(gym.Env):
         """
         1ステップ分だけUAV群の位置を更新するユーティリティ。
         既存ロジックの完全移植（挙動は不変）:
-        - shuffle: そのまま等速で移動（境界クリップなし：元コード準拠）
         - sweep  : レーンx上でy方向に等速。端で方向反転＆座標クリップ。
+        - es/ts/mix: precomputed hotspot trajectory を1ステップ進める。
         変更する属性:
         - self.uav_positions
         - self.uav_velocities（sweep時にy速度を都度セット）
         - self.sweep_dir_up   （sweep時に端到達で反転）
         """
-        # if self.movement_mode == "shuffle":
-        #     # 1) 位置更新（等速）
-        #     self.uav_positions += self.uav_velocities
-
-        #     # 2) 壁で反射（鏡映）。はみ出した分はクリップして反転
-        #     Lx = float(self.area_length)
-        #     Ly = float(self.area_width)
-
-        #     x = self.uav_positions[:, 0]
-        #     y = self.uav_positions[:, 1]
-        #     vx = self.uav_velocities[:, 0]
-        #     vy = self.uav_velocities[:, 1]
-
-        #     # X方向
-        #     hit_left  = x < 0.0
-        #     hit_right = x > Lx
-        #     if np.any(hit_left):
-        #         x[hit_left]  = 0.0
-        #         vx[hit_left] = -vx[hit_left]    # 速度反転
-        #     if np.any(hit_right):
-        #         x[hit_right]  = Lx
-        #         vx[hit_right] = -vx[hit_right]
-
-        #     # Y方向
-        #     hit_bottom = y < 0.0
-        #     hit_top    = y > Ly
-        #     if np.any(hit_bottom):
-        #         y[hit_bottom]  = 0.0
-        #         vy[hit_bottom] = -vy[hit_bottom]
-        #     if np.any(hit_top):
-        #         y[hit_top]  = Ly
-        #         vy[hit_top] = -vy[hit_top]
-
-        #     self.uav_positions[:, 0] = x
-        #     self.uav_positions[:, 1] = y
-        #     self.uav_velocities[:, 0] = vx
-        #     self.uav_velocities[:, 1] = vy
-
-        #     # 3) 見かけの“向き”も更新（任意：解析したいなら）
-        #     vnorm = np.linalg.norm(self.uav_velocities[:, :2], axis=1, keepdims=True)
-        #     safe  = np.where(vnorm > 0, vnorm, 1.0)
-        #     self.uav_heading = self.uav_velocities[:, :2] / safe
-
-        #     return
-
         if self.movement_mode == "sweep":
             v = float(self.uav_speed_mps)
 
@@ -1098,8 +1058,12 @@ class UAVStreamCoreEnv(gym.Env):
         self.hotspot_centers = np.zeros((self.n_uavs, 2), dtype=float)
 
         mode = self.movement_mode
-        if mode not in ("es", "ts", "mix"):
-            raise NameError
+        valid_modes = ("es", "ts", "mix")
+        if mode not in valid_modes:
+            raise ValueError(
+                f"Unsupported movement_mode '{mode}' for hotspot path generation. "
+                f"Expected one of: {', '.join(valid_modes)}."
+            )
 
         for i in range(self.n_uavs):
             # Decide ES / TS

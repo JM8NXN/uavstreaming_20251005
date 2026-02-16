@@ -27,6 +27,26 @@ class UAVRunnerSeq(Runner):
             raise ValueError("eq-div-rb-seq/eq-div-seq requires at least one QP agent.")
 
         self._pending_qp = None
+        self._lagppo_shared_qp_lambda = 0.0
+        self._use_lagppo_constraint = self.algorithm_name == "lagppo"
+
+        if self._use_lagppo_constraint:
+            alloc_trainer = self.trainer[self.alloc_agent_id]
+            if hasattr(alloc_trainer, "set_constraint_enabled"):
+                alloc_trainer.set_constraint_enabled(False)
+            if hasattr(alloc_trainer, "set_dual_update_enabled"):
+                alloc_trainer.set_dual_update_enabled(False)
+
+            for agent_id in self.qp_agent_ids:
+                qp_trainer = self.trainer[agent_id]
+                if hasattr(qp_trainer, "set_constraint_enabled"):
+                    qp_trainer.set_constraint_enabled(True)
+                if hasattr(qp_trainer, "set_dual_update_enabled"):
+                    qp_trainer.set_dual_update_enabled(False)
+
+            self._lagppo_shared_qp_lambda = float(self.trainer[self.qp_agent_ids[0]].lagrangian_lambda)
+            for agent_id in self.qp_agent_ids:
+                self.trainer[agent_id].set_lagrangian_lambda(self._lagppo_shared_qp_lambda)
 
     def warmup(self):
         alloc_obs = self.envs.reset_allocator().astype(np.float32)
@@ -62,6 +82,8 @@ class UAVRunnerSeq(Runner):
                 data["values"],
                 data["rewards"],
                 masks,
+                costs=data.get("costs", None),
+                cost_value_preds=data.get("cost_values", None),
             )
 
         self._pending_qp = None
@@ -87,6 +109,8 @@ class UAVRunnerSeq(Runner):
                 data["values"],
                 data["rewards"],
                 masks,
+                costs=data.get("costs", None),
+                cost_value_preds=data.get("cost_values", None),
             )
 
         self._pending_qp = None
@@ -115,6 +139,7 @@ class UAVRunnerSeq(Runner):
     @torch.no_grad()
     def _collect_qp(self, step, qp_obs):
         qp_values = {}
+        qp_cost_values = {}
         qp_actions = {}
         qp_action_log_probs = {}
         qp_rnn_states = {}
@@ -139,6 +164,14 @@ class UAVRunnerSeq(Runner):
             qp_action_log_probs[agent_id] = _t2n(action_log_prob)
             qp_rnn_states[agent_id] = _t2n(rnn_state)
             qp_rnn_states_critic[agent_id] = _t2n(rnn_state_critic)
+            if self._use_lagppo_constraint:
+                qp_cost_values[agent_id] = _t2n(
+                    self.trainer[agent_id].get_cost_values(
+                        self.buffer[agent_id].share_obs[step],
+                        self.buffer[agent_id].rnn_states_critic[step],
+                        self.buffer[agent_id].masks[step],
+                    )
+                )
 
         action_env = np.stack([qp_actions[i] for i in self.qp_agent_ids], axis=1)
 
@@ -149,7 +182,24 @@ class UAVRunnerSeq(Runner):
             "rnn_states": qp_rnn_states,
             "rnn_states_critic": qp_rnn_states_critic,
             "actions_env": action_env,
+            "cost_values": qp_cost_values,
         }
+
+    @staticmethod
+    def _extract_cost_from_infos(infos):
+        costs = []
+        for info in infos:
+            if isinstance(info, dict):
+                if "stall_rate_qp" in info:
+                    costs.append(float(info["stall_rate_qp"]))
+                    continue
+                stall_flags = info.get("stall_flags_qp", None)
+                if stall_flags is not None:
+                    sf = np.asarray(stall_flags, dtype=np.float32).reshape(-1)
+                    costs.append(float(np.mean(sf)) if sf.size > 0 else 0.0)
+                    continue
+            costs.append(0.0)
+        return np.asarray(costs, dtype=np.float32).reshape(-1, 1)
 
     def run(self):
         self.warmup()
@@ -195,8 +245,11 @@ class UAVRunnerSeq(Runner):
                     alloc_data["values"],
                     rewards[:, self.alloc_agent_id],
                     alloc_masks,
+                    costs=np.zeros((self.n_rollout_threads, 1), dtype=np.float32),
+                    cost_value_preds=np.zeros_like(alloc_data["values"], dtype=np.float32),
                 )
 
+                qp_costs = self._extract_cost_from_infos(infos)
                 pending = {}
                 for agent_id in self.qp_agent_ids:
                     qp_done = np.asarray(dones[:, agent_id], dtype=bool)
@@ -208,6 +261,8 @@ class UAVRunnerSeq(Runner):
                         "dones": qp_done,
                         "rnn_states": qp_data["rnn_states"][agent_id],
                         "rnn_states_critic": qp_data["rnn_states_critic"][agent_id],
+                        "costs": qp_costs,
+                        "cost_values": qp_data["cost_values"].get(agent_id, np.zeros((self.n_rollout_threads, 1), dtype=np.float32)),
                     }
                 self._pending_qp = pending
 
@@ -215,6 +270,29 @@ class UAVRunnerSeq(Runner):
 
             self.compute()
             train_infos = self.train()
+            if self._use_lagppo_constraint and len(self.qp_agent_ids) > 0:
+                qp_cost_means = []
+                for agent_id in self.qp_agent_ids:
+                    c = float(train_infos[agent_id].get("constraint_cost_mean", 0.0))
+                    qp_cost_means.append(c)
+                shared_cost_mean = float(np.mean(qp_cost_means)) if qp_cost_means else 0.0
+
+                qp_ref = self.trainer[self.qp_agent_ids[0]]
+                violation = shared_cost_mean - qp_ref.stall_rate_target
+                new_lambda = np.clip(
+                    qp_ref.lagrangian_lambda + qp_ref.lambda_lr * violation,
+                    0.0,
+                    qp_ref.lagrangian_lambda_max,
+                )
+                self._lagppo_shared_qp_lambda = float(new_lambda)
+
+                for agent_id in self.qp_agent_ids:
+                    self.trainer[agent_id].set_lagrangian_lambda(self._lagppo_shared_qp_lambda)
+                    train_infos[agent_id]["constraint_cost_mean"] = shared_cost_mean
+                    train_infos[agent_id]["constraint_violation"] = violation
+                    train_infos[agent_id]["lagrangian_lambda"] = self._lagppo_shared_qp_lambda
+
+                train_infos[self.alloc_agent_id]["lagrangian_lambda"] = self._lagppo_shared_qp_lambda
 
             total_num_steps = (episode + 1) * self.episode_length * self.n_rollout_threads
 

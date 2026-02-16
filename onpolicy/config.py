@@ -185,7 +185,13 @@ def get_config():
     # env parameters
 
     parser.add_argument("--env_name", type=str, default='uavstreaming', help="specify the name of environment")
-    parser.add_argument("--movement_mode", type=str, default='shuffle', help="specify the name of scenario")
+    parser.add_argument(
+        "--movement_mode",
+        type=str,
+        choices=["sweep", "es", "ts", "mix"],
+        required=True,
+        help="UAV movement mode",
+    )
     parser.add_argument("--use_obs_instead_of_state", action='store_true',
                         default=False, help="Whether to use global state or concatenated obs")
 
@@ -316,6 +322,16 @@ def get_config():
                         help="target stall rate for lagrangian PPO style optimization.")
     parser.add_argument("--lambda_lr", type=float, default=1e-3,
                         help="learning rate for lagrangian multiplier update.")
+    parser.add_argument("--lagrangian_lambda_init", type=float, default=0.0,
+                        help="initial value of lagrangian multiplier for lagppo.")
+    parser.add_argument("--lagrangian_lambda_max", type=float, default=100.0,
+                        help="upper bound of lagrangian multiplier for lagppo.")
+    parser.add_argument("--cost_critic_lr", type=float, default=-1.0,
+                        help="learning rate for lagppo cost critic (-1 uses critic_lr).")
+    parser.add_argument("--cost_value_loss_coef", type=float, default=0.5,
+                        help="coefficient for lagppo cost critic loss.")
+    parser.add_argument("--cost_gae_lambda", type=float, default=-1.0,
+                        help="gae lambda for lagppo cost return (-1 uses gae_lambda).")
 
     # sac parameters
     parser.add_argument("--sac_actor_lr", type=float, default=3e-4,

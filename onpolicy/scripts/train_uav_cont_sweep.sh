@@ -8,7 +8,7 @@ env="uavstream-test8"
 scenarios="chicago miami"
 
 # 固定の移動モード（必要なら下の「応用」参照）
-movement_mode="sweep"     # "shuffle" or "sweep"
+movement_mode="sweep"     # "sweep", "es", "ts", or "mix"
 
 num_agents=5
 algo="sac_continuous"       # "sac_continuous"

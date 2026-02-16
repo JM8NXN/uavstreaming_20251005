@@ -187,13 +187,13 @@ def main(args):
         raise NotImplementedError
 
     if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
-        if all_args.algorithm_name not in ("rmappo", "idqn", "dqn", "sac_discrete", "sac_continuous"):
+        if all_args.algorithm_name not in ("rmappo", "lagppo", "idqn", "dqn", "sac_discrete", "sac_continuous"):
             raise ValueError(
-                "eq-div-rb-seq/eq-div-seq currently supports rmappo, idqn/dqn, and sac_discrete only."
+                "eq-div-rb-seq/eq-div-seq currently supports rmappo/lagppo, idqn/dqn, and sac_discrete only."
             )
         if is_sac_continuous:
             raise ValueError("sac_continuous is not supported for eq-div-seq/eq-div-rb-seq.")
-        if all_args.algorithm_name == "rmappo":
+        if all_args.algorithm_name in ("rmappo", "lagppo"):
             if all_args.share_policy:
                 raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
             if all_args.use_centralized_V:
