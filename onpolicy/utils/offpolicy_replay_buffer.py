@@ -5,14 +5,15 @@ import torch
 class OffPolicyReplayBuffer:
     """Simple uniform replay buffer for off-policy value-based learning."""
 
-    def __init__(self, capacity, obs_dim, action_dim):
+    def __init__(self, capacity, obs_dim, action_dim, action_dtype="int64"):
         self.capacity = int(capacity)
         self.obs_dim = int(obs_dim)
         self.action_dim = int(action_dim)
+        self._set_action_dtype(action_dtype)
 
         self.obs = np.zeros((self.capacity, self.obs_dim), dtype=np.float32)
         self.next_obs = np.zeros((self.capacity, self.obs_dim), dtype=np.float32)
-        self.actions = np.zeros((self.capacity, self.action_dim), dtype=np.int64)
+        self.actions = np.zeros((self.capacity, self.action_dim), dtype=self.np_action_dtype)
         self.rewards = np.zeros((self.capacity,), dtype=np.float32)
         self.dones = np.zeros((self.capacity,), dtype=np.float32)
 
@@ -25,9 +26,20 @@ class OffPolicyReplayBuffer:
     def can_sample(self, batch_size):
         return self.size >= int(batch_size)
 
+    def _set_action_dtype(self, action_dtype):
+        key = str(action_dtype).lower()
+        if key in ("int64", "long", "discrete"):
+            self.np_action_dtype = np.int64
+            self.torch_action_dtype = torch.long
+        elif key in ("float32", "float", "continuous"):
+            self.np_action_dtype = np.float32
+            self.torch_action_dtype = torch.float32
+        else:
+            raise ValueError(f"Unsupported action_dtype: {action_dtype}")
+
     def add(self, obs, action, reward, next_obs, done):
         self.obs[self.ptr] = np.asarray(obs, dtype=np.float32)
-        self.actions[self.ptr] = np.asarray(action, dtype=np.int64)
+        self.actions[self.ptr] = np.asarray(action, dtype=self.np_action_dtype)
         self.rewards[self.ptr] = float(reward)
         self.next_obs[self.ptr] = np.asarray(next_obs, dtype=np.float32)
         self.dones[self.ptr] = float(done)
@@ -37,7 +49,7 @@ class OffPolicyReplayBuffer:
 
     def add_batch(self, obs, actions, rewards, next_obs, dones):
         obs = np.asarray(obs, dtype=np.float32)
-        actions = np.asarray(actions, dtype=np.int64)
+        actions = np.asarray(actions, dtype=self.np_action_dtype)
         rewards = np.asarray(rewards, dtype=np.float32).reshape(-1)
         next_obs = np.asarray(next_obs, dtype=np.float32)
         dones = np.asarray(dones, dtype=np.float32).reshape(-1)
@@ -87,7 +99,7 @@ class OffPolicyReplayBuffer:
         idx = np.random.randint(0, self.size, size=int(batch_size))
         batch = {
             "obs": torch.as_tensor(self.obs[idx], dtype=torch.float32, device=device),
-            "actions": torch.as_tensor(self.actions[idx], dtype=torch.long, device=device),
+            "actions": torch.as_tensor(self.actions[idx], dtype=self.torch_action_dtype, device=device),
             "rewards": torch.as_tensor(self.rewards[idx], dtype=torch.float32, device=device),
             "next_obs": torch.as_tensor(self.next_obs[idx], dtype=torch.float32, device=device),
             "dones": torch.as_tensor(self.dones[idx], dtype=torch.float32, device=device),

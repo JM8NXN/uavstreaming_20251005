@@ -3,13 +3,26 @@
 # mp.set_start_method('spawn', force=True) 
 import sys
 import os
-import wandb
 import socket
-import setproctitle
 from datetime import datetime
 import numpy as np
 from pathlib import Path
 import torch
+
+try:
+    import setproctitle
+except Exception:
+    class _SetProcTitleFallback:
+        @staticmethod
+        def setproctitle(_title):
+            return None
+
+    setproctitle = _SetProcTitleFallback()
+
+try:
+    import wandb
+except Exception:
+    wandb = None
 
 # 直接スクリプト実行時の import 解決のため
 for candidate in Path(__file__).resolve().parents:
@@ -110,6 +123,9 @@ def main(args):
     parser = get_config()
     all_args = parse_args(args, parser)
     is_value_based = all_args.algorithm_name in ("idqn", "dqn", "iqn", "cvar_dqn")
+    is_sac_discrete = all_args.algorithm_name == "sac_discrete"
+    is_sac_continuous = all_args.algorithm_name == "sac_continuous"
+    is_sac = is_sac_discrete or is_sac_continuous
 
     if all_args.experiment_name not in METHOD_TABLE:
         supported = ", ".join(sorted(METHOD_TABLE.keys()))
@@ -146,6 +162,15 @@ def main(args):
         print("u are choosing lagppo, we set use_recurrent_policy to be True")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
+    elif is_sac:
+        print(f"u are choosing {all_args.algorithm_name}, using independent SAC.")
+        all_args.use_recurrent_policy = False
+        all_args.use_naive_recurrent_policy = False
+        all_args.use_centralized_V = False
+        print(
+            f"[warn] SAC ignores --share_policy (received {all_args.share_policy}). "
+            "Using fixed QP-shared policy (and allocator-separated policy for seq)."
+        )
     elif is_value_based:
         print(f"u are choosing {all_args.algorithm_name}, using independent DQN.")
         all_args.use_recurrent_policy = False
@@ -162,8 +187,12 @@ def main(args):
         raise NotImplementedError
 
     if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
-        if all_args.algorithm_name not in ("rmappo", "idqn", "dqn"):
-            raise ValueError("eq-div-rb-seq/eq-div-seq currently supports rmappo and idqn/dqn only.")
+        if all_args.algorithm_name not in ("rmappo", "idqn", "dqn", "sac_discrete", "sac_continuous"):
+            raise ValueError(
+                "eq-div-rb-seq/eq-div-seq currently supports rmappo, idqn/dqn, and sac_discrete only."
+            )
+        if is_sac_continuous:
+            raise ValueError("sac_continuous is not supported for eq-div-seq/eq-div-rb-seq.")
         if all_args.algorithm_name == "rmappo":
             if all_args.share_policy:
                 raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
@@ -218,6 +247,8 @@ def main(args):
         f"{now}"
     )
     if all_args.use_wandb:
+        if wandb is None:
+            raise ImportError("wandb is required when --use_wandb is enabled.")
         project_name = all_args.env_name if job_type == "training" else f"{all_args.env_name}_eval"
         run = wandb.init(config=all_args,
                          project=project_name,
@@ -269,6 +300,16 @@ def main(args):
     eval_envs = make_eval_env(all_args) if all_args.use_eval else None
     num_agents = len(envs.action_space)
 
+    action_space_names = [space.__class__.__name__ for space in envs.action_space]
+    if is_sac_discrete:
+        if not all(name in ("Discrete", "MultiDiscrete") for name in action_space_names):
+            raise ValueError(
+                f"sac_discrete requires Discrete/MultiDiscrete action spaces, got {action_space_names}."
+            )
+    if is_sac_continuous:
+        if not all(name == "Box" for name in action_space_names):
+            raise ValueError(f"sac_continuous requires Box action spaces, got {action_space_names}.")
+
     config = {
         "all_args": all_args,
         "envs": envs,
@@ -289,6 +330,11 @@ def main(args):
             from onpolicy.runner.iqn.uav_iqn_runner import UAVIQNRunner as Runner
         else:
             from onpolicy.runner.dqn.uav_dqn_runner import UAVDQNRunner as Runner
+    elif is_sac:
+        if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+            from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner as Runner
+        else:
+            from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
     elif all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
         from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner
     elif all_args.algorithm_name in ("happo", "hatrpo"):

@@ -1,4 +1,4 @@
-l#!/bin/sh
+#!/bin/sh
 # Run both chicago & miami scenarios sequentially.
 
 set -eu
@@ -11,7 +11,7 @@ scenarios="chicago miami"
 movement_mode="shuffle"     # "shuffle" or "sweep"
 
 num_agents=5
-algo="rmappo"               # "mappo" or "ippo"
+algo="sac_continuous"       # "sac_continuous"
 exp="continuous"              # "non-relay" or "non-tile-split"
 seed_max=5
 

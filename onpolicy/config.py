@@ -158,7 +158,11 @@ def get_config():
 
     # prepare parameters
     parser.add_argument("--algorithm_name", type=str,
-                        default='mappo', choices=["rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec", "idqn", "dqn", "iqn", "cvar_dqn", "lagppo"])
+                        default='mappo', choices=[
+                            "rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec",
+                            "idqn", "dqn", "iqn", "cvar_dqn", "lagppo",
+                            "sac_discrete", "sac_continuous",
+                        ])
 
     parser.add_argument("--experiment_name", type=str, default="maxmin", help="an identifier to distinguish different experiment.")
     parser.add_argument("--seed", type=int, default=1, help="Random seed for numpy/torch")
@@ -312,6 +316,38 @@ def get_config():
                         help="target stall rate for lagrangian PPO style optimization.")
     parser.add_argument("--lambda_lr", type=float, default=1e-3,
                         help="learning rate for lagrangian multiplier update.")
+
+    # sac parameters
+    parser.add_argument("--sac_actor_lr", type=float, default=3e-4,
+                        help="learning rate for SAC actor optimizer.")
+    parser.add_argument("--sac_critic_lr", type=float, default=3e-4,
+                        help="learning rate for SAC critic optimizer.")
+    parser.add_argument("--sac_alpha_lr", type=float, default=3e-4,
+                        help="learning rate for SAC entropy temperature optimizer.")
+    parser.add_argument("--sac_buffer_size", type=int, default=200000,
+                        help="replay buffer capacity for SAC.")
+    parser.add_argument("--sac_batch_size", type=int, default=256,
+                        help="batch size for SAC updates.")
+    parser.add_argument("--sac_learning_starts", type=int, default=10000,
+                        help="number of stored transitions before starting SAC updates.")
+    parser.add_argument("--sac_train_interval", type=int, default=1,
+                        help="perform SAC updates every N env steps.")
+    parser.add_argument("--sac_gradient_steps", type=int, default=1,
+                        help="number of gradient updates per SAC training step.")
+    parser.add_argument("--sac_tau", type=float, default=0.005,
+                        help="soft update coefficient for SAC target critics.")
+    parser.add_argument("--sac_init_alpha", type=float, default=0.2,
+                        help="initial entropy temperature alpha for SAC.")
+    parser.add_argument("--sac_auto_alpha", action='store_false', default=True,
+                        help="by default True, automatically tune SAC alpha. If set, do not tune alpha.")
+    parser.add_argument("--sac_target_entropy_scale", type=float, default=1.0,
+                        help="multiplier for SAC target entropy.")
+    parser.add_argument("--sac_log_std_min", type=float, default=-20.0,
+                        help="minimum log standard deviation for SAC Gaussian policy.")
+    parser.add_argument("--sac_log_std_max", type=float, default=2.0,
+                        help="maximum log standard deviation for SAC Gaussian policy.")
+    parser.add_argument("--sac_policy_update_interval", type=int, default=1,
+                        help="update actor/alpha every N critic updates.")
 
     # run parameters
     parser.add_argument("--use_linear_lr_decay", action='store_true',

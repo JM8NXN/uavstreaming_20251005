@@ -11,9 +11,14 @@ scenarios="chicago"
 movement_mode="ts"     # "mix", "sweep", "ts", "es"
 
 # num_agents=4
-algo="dqn"               # "mappo" or "ippo"
+algo="dqn"               # "dqn" or "sac_discrete"
 exp="eq-div-rb-seq"          # "non-relay", "non-tile-split", "max-rate", "eq-div-rb-seq"
 seed_max=5
+
+# Example for sac_discrete:
+#   algo="sac_discrete"
+#   add args if needed:
+#     --sac_actor_lr 3e-4 --sac_critic_lr 3e-4 --sac_alpha_lr 3e-4
 
 # GPU が未設定なら 0 を使う
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
