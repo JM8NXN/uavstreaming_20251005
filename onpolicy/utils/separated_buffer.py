@@ -282,7 +282,7 @@ class SeparatedReplayBuffer(object):
             # factor = self.factor.reshape(-1,1)
             factor = self.factor.reshape(-1, self.factor.shape[-1])
         advantages = advantages.reshape(-1, 1)
-        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
         if is_lagppo:
             cost_value_preds = self.cost_value_preds[:-1].reshape(-1, 1)
             cost_returns = self.cost_returns[:-1].reshape(-1, 1)
@@ -334,7 +334,7 @@ class SeparatedReplayBuffer(object):
             "PPO mini batches ({}).".format(n_rollout_threads, num_mini_batch))
         num_envs_per_batch = n_rollout_threads // num_mini_batch
         perm = torch.randperm(n_rollout_threads).numpy()
-        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
         if is_lagppo:
             cost_value_preds = self.cost_value_preds.reshape(-1, n_rollout_threads, 1)
             cost_returns = self.cost_returns.reshape(-1, n_rollout_threads, 1)
@@ -461,7 +461,7 @@ class SeparatedReplayBuffer(object):
         advantages = _cast(advantages)
         value_preds = _cast(self.value_preds[:-1])
         returns = _cast(self.returns[:-1])
-        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
         if is_lagppo:
             cost_value_preds = _cast(self.cost_value_preds[:-1])
             cost_returns = _cast(self.cost_returns[:-1])

@@ -67,13 +67,15 @@ class Runner(object):
                     os.makedirs(self.save_dir)
 
 
+        self._is_lagppo_algo = self.algorithm_name in ("lagppo", "lagppo_continuous")
+
         if self.all_args.algorithm_name == "happo":
             from onpolicy.algorithms.happo.happo_trainer import HAPPO as TrainAlgo
             from onpolicy.algorithms.happo.policy import HAPPO_Policy as Policy
         elif self.all_args.algorithm_name == "hatrpo":
             from onpolicy.algorithms.hatrpo.hatrpo_trainer import HATRPO as TrainAlgo
             from onpolicy.algorithms.hatrpo.policy import HATRPO_Policy as Policy
-        elif self.all_args.algorithm_name == "lagppo":
+        elif self._is_lagppo_algo:
             from onpolicy.algorithms.r_mappo.lag_r_mappo import LagR_MAPPO as TrainAlgo
             from onpolicy.algorithms.r_mappo.algorithm.rMAPPOPolicy import R_MAPPOPolicy as Policy
         else:
@@ -134,7 +136,7 @@ class Runner(object):
                                                                 self.buffer[agent_id].masks[-1])
             next_value = _t2n(next_value)
             self.buffer[agent_id].compute_returns(next_value, self.trainer[agent_id].value_normalizer)
-            if self.algorithm_name == "lagppo":
+            if self._is_lagppo_algo:
                 next_cost_value = self.trainer[agent_id].get_cost_values(
                     self.buffer[agent_id].share_obs[-1],
                     self.buffer[agent_id].rnn_states_critic[-1],
@@ -200,7 +202,7 @@ class Runner(object):
             torch.save(policy_actor.state_dict(), str(self.save_dir) + "/actor_agent" + str(agent_id) + ".pt")
             policy_critic = self.trainer[agent_id].policy.critic
             torch.save(policy_critic.state_dict(), str(self.save_dir) + "/critic_agent" + str(agent_id) + ".pt")
-            if self.algorithm_name == "lagppo":
+            if self._is_lagppo_algo:
                 torch.save(
                     self.trainer[agent_id].cost_critic.state_dict(),
                     str(self.save_dir) + "/cost_critic_agent" + str(agent_id) + ".pt",
@@ -220,7 +222,7 @@ class Runner(object):
             self.policy[agent_id].actor.load_state_dict(policy_actor_state_dict)
             policy_critic_state_dict = torch.load(str(self.model_dir) + '/critic_agent' + str(agent_id) + '.pt', map_location=self.device)
             self.policy[agent_id].critic.load_state_dict(policy_critic_state_dict)
-            if self.algorithm_name == "lagppo":
+            if self._is_lagppo_algo:
                 cost_critic_path = str(self.model_dir) + '/cost_critic_agent' + str(agent_id) + '.pt'
                 if os.path.exists(cost_critic_path):
                     cost_critic_state_dict = torch.load(cost_critic_path, map_location=self.device)

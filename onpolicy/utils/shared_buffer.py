@@ -458,7 +458,7 @@ class SharedReplayBuffer(object):
         active_masks = self.active_masks[:-1].reshape(-1, 1)
         action_log_probs = self.action_log_probs.reshape(-1, self.action_log_probs.shape[-1])
         advantages = advantages.reshape(-1, 1)
-        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
         if is_lagppo:
             cost_value_preds = self.cost_value_preds[:-1].reshape(-1, 1)
             cost_returns = self.cost_returns[:-1].reshape(-1, 1)
@@ -524,7 +524,7 @@ class SharedReplayBuffer(object):
         active_masks = self.active_masks.reshape(-1, batch_size, 1)
         action_log_probs = self.action_log_probs.reshape(-1, batch_size, self.action_log_probs.shape[-1])
         advantages = advantages.reshape(-1, batch_size, 1)
-        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
         if is_lagppo:
             cost_value_preds = self.cost_value_preds.reshape(-1, batch_size, 1)
             cost_returns = self.cost_returns.reshape(-1, batch_size, 1)
@@ -643,7 +643,7 @@ class SharedReplayBuffer(object):
         advantages = _cast(advantages)
         value_preds = _cast(self.value_preds[:-1])
         returns = _cast(self.returns[:-1])
-        is_lagppo = self.algo == "lagppo" and cost_advantages is not None
+        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
         if is_lagppo:
             cost_value_preds = _cast(self.cost_value_preds[:-1])
             cost_returns = _cast(self.cost_returns[:-1])

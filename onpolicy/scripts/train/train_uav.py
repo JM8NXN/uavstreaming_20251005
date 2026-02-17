@@ -41,7 +41,17 @@ from onpolicy.envs.uav.env_nontilesplit import UAVStreamNonTileSplitEnv
 from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
 from onpolicy.envs.uav.env_eq_div_qp import UAVStreamEqualDivisionQPEnv
 from onpolicy.envs.uav.env_eq_div_seq import UAVStreamEqualDivisionSeqEnv
+from onpolicy.envs.uav.env_eq_div_seq_cont import UAVStreamEqualDivisionSeqContEnv
 from onpolicy.envs.uav.env_maxmin_qp import UAVStreamMaxminQPEnv
+from onpolicy.envs.uav.env_continuous_variants import (
+    UAVStreamMaxminContEnv,
+    UAVStreamMaxminQPContEnv,
+    UAVStreamEqualDivisionContEnv,
+    UAVStreamEqualDivisionQPContEnv,
+    UAVStreamNonRelayContEnv,
+    UAVStreamNonRelayQPContEnv,
+    UAVStreamNonTileSplitContEnv,
+)
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
 try:
@@ -67,7 +77,25 @@ METHOD_TABLE = {
     "non-relay": UAVStreamNonRelayEnv,
     "non-relay-qp": UAVStreamNonRelayQPEnv,
     "non-tile-split": UAVStreamNonTileSplitEnv,
+    "maxmin-cont": UAVStreamMaxminContEnv,
+    "maxmin-qp-cont": UAVStreamMaxminQPContEnv,
+    "eq-div-cont": UAVStreamEqualDivisionContEnv,
+    "eq-div-qp-cont": UAVStreamEqualDivisionQPContEnv,
+    "eq-div-rb-cont": UAVStreamEqualDivisionContEnv,
+    "eq-div-seq-cont": UAVStreamEqualDivisionSeqContEnv,
+    "eq-div-rb-seq-cont": UAVStreamEqualDivisionSeqContEnv,
+    "non-relay-cont": UAVStreamNonRelayContEnv,
+    "non-relay-qp-cont": UAVStreamNonRelayQPContEnv,
+    "non-tile-split-cont": UAVStreamNonTileSplitContEnv,
 }
+
+SEQ_EXPERIMENTS = (
+    "eq-div-seq",
+    "eq-div-rb-seq",
+    "eq-div-seq-cont",
+    "eq-div-rb-seq-cont",
+)
+LAGPPO_ALGOS = ("lagppo", "lagppo_continuous")
 
 # Recommended for two-stage alpha allocation:
 #   --experiment_name eq-div-rb-seq --algorithm_name rmappo --share_policy --use_centralized_V
@@ -126,6 +154,8 @@ def main(args):
     is_sac_discrete = all_args.algorithm_name == "sac_discrete"
     is_sac_continuous = all_args.algorithm_name == "sac_continuous"
     is_sac = is_sac_discrete or is_sac_continuous
+    is_lagppo_discrete = all_args.algorithm_name == "lagppo"
+    is_lagppo_continuous = all_args.algorithm_name == "lagppo_continuous"
 
     if all_args.experiment_name not in METHOD_TABLE:
         supported = ", ".join(sorted(METHOD_TABLE.keys()))
@@ -158,8 +188,8 @@ def main(args):
                 f"{all_args.algorithm_name} requires separated policies in this codebase. "
                 "Please specify --share_policy to disable shared policy."
             )
-    elif all_args.algorithm_name == "lagppo":
-        print("u are choosing lagppo, we set use_recurrent_policy to be True")
+    elif all_args.algorithm_name in LAGPPO_ALGOS:
+        print(f"u are choosing {all_args.algorithm_name}, we set use_recurrent_policy to be True")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
     elif is_sac:
@@ -186,14 +216,15 @@ def main(args):
     else:
         raise NotImplementedError
 
-    if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
-        if all_args.algorithm_name not in ("rmappo", "lagppo", "idqn", "dqn", "sac_discrete", "sac_continuous"):
+    if all_args.experiment_name in SEQ_EXPERIMENTS:
+        if all_args.algorithm_name not in ("rmappo", "lagppo", "lagppo_continuous", "idqn", "dqn", "sac_discrete", "sac_continuous"):
             raise ValueError(
-                "eq-div-rb-seq/eq-div-seq currently supports rmappo/lagppo, idqn/dqn, and sac_discrete only."
+                "eq-div-rb-seq/eq-div-seq (+cont) currently supports rmappo/lagppo/lagppo_continuous, "
+                "idqn/dqn, and sac_discrete."
             )
         if is_sac_continuous:
-            raise ValueError("sac_continuous is not supported for eq-div-seq/eq-div-rb-seq.")
-        if all_args.algorithm_name in ("rmappo", "lagppo"):
+            raise ValueError("sac_continuous is not supported for eq-div-seq/eq-div-rb-seq variants.")
+        if all_args.algorithm_name in ("rmappo", "lagppo", "lagppo_continuous"):
             if all_args.share_policy:
                 raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
             if all_args.use_centralized_V:
@@ -309,6 +340,17 @@ def main(args):
     if is_sac_continuous:
         if not all(name == "Box" for name in action_space_names):
             raise ValueError(f"sac_continuous requires Box action spaces, got {action_space_names}.")
+    if is_lagppo_discrete:
+        if not all(name in ("Discrete", "MultiDiscrete") for name in action_space_names):
+            raise ValueError(
+                f"lagppo requires Discrete/MultiDiscrete action spaces, got {action_space_names}. "
+                "Use --algorithm_name lagppo_continuous for Box action spaces."
+            )
+    if is_lagppo_continuous:
+        if not all(name == "Box" for name in action_space_names):
+            raise ValueError(
+                f"lagppo_continuous requires Box action spaces, got {action_space_names}."
+            )
 
     config = {
         "all_args": all_args,
@@ -321,25 +363,25 @@ def main(args):
 
     # run experiments
     if is_value_based:
-        if all_args.algorithm_name in ("iqn", "cvar_dqn") and all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+        if all_args.algorithm_name in ("iqn", "cvar_dqn") and all_args.experiment_name in SEQ_EXPERIMENTS:
             raise ValueError("iqn/cvar_dqn currently supports non-sequential environments only.")
 
-        if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+        if all_args.experiment_name in SEQ_EXPERIMENTS:
             from onpolicy.runner.dqn.uav_dqn_seq_runner import UAVDQNSeqRunner as Runner
         elif all_args.algorithm_name in ("iqn", "cvar_dqn"):
             from onpolicy.runner.iqn.uav_iqn_runner import UAVIQNRunner as Runner
         else:
             from onpolicy.runner.dqn.uav_dqn_runner import UAVDQNRunner as Runner
     elif is_sac:
-        if all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+        if all_args.experiment_name in SEQ_EXPERIMENTS:
             from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner as Runner
         else:
             from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
-    elif all_args.experiment_name in ("eq-div-seq", "eq-div-rb-seq"):
+    elif all_args.experiment_name in SEQ_EXPERIMENTS:
         from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner
     elif all_args.algorithm_name in ("happo", "hatrpo"):
         from onpolicy.runner.separated.uav_runner import UAVRunner as Runner
-    elif all_args.algorithm_name == "lagppo":
+    elif all_args.algorithm_name in LAGPPO_ALGOS:
         from onpolicy.runner.lagppo.uav_lagppo_runner import UAVLagPPORunner as Runner
     elif all_args.share_policy:
         from onpolicy.runner.shared.uav_runner import UAVRunner as Runner

@@ -123,6 +123,23 @@ class LagR_MAPPO(R_MAPPO):
             factor_batch,
         )
 
+    @staticmethod
+    def _normalize_log_probs(log_probs, prefer_broadcast_first=False):
+        """
+        Ensure log-prob tensors are [B, 1].
+        For buffered old log-probs, handle broadcasted storage from [B,1] -> [B,action_dim].
+        """
+        if log_probs.dim() == 1:
+            return log_probs.unsqueeze(-1)
+        if log_probs.shape[-1] == 1:
+            return log_probs
+
+        if prefer_broadcast_first:
+            first = log_probs[..., :1]
+            if torch.allclose(log_probs, first.expand_as(log_probs), atol=1e-6, rtol=1e-6):
+                return first
+        return torch.sum(log_probs, dim=-1, keepdim=True)
+
     def ppo_update(self, sample, update_actor=True):
         (
             share_obs_batch,
@@ -166,6 +183,11 @@ class LagR_MAPPO(R_MAPPO):
         )
 
         cost_values, _ = self.cost_critic(share_obs_batch, rnn_states_critic_batch, masks_batch)
+
+        old_action_log_probs_batch = self._normalize_log_probs(
+            old_action_log_probs_batch, prefer_broadcast_first=True
+        )
+        action_log_probs = self._normalize_log_probs(action_log_probs)
 
         imp_weights = torch.exp(action_log_probs - old_action_log_probs_batch)
         with torch.no_grad():

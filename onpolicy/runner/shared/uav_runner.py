@@ -148,7 +148,7 @@ class UAVRunner(Runner):
         action_log_probs = np.array(np.split(_t2n(action_log_prob), self.n_rollout_threads))
         rnn_states = np.array(np.split(_t2n(rnn_states), self.n_rollout_threads))
         rnn_states_critic = np.array(np.split(_t2n(rnn_states_critic), self.n_rollout_threads))
-        if self.algorithm_name == "lagppo":
+        if self.algorithm_name in ("lagppo", "lagppo_continuous"):
             cost_value = self.trainer.get_cost_values(
                 np.concatenate(self.buffer.share_obs[step]),
                 np.concatenate(self.buffer.rnn_states_critic[step]),

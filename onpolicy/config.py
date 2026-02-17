@@ -160,7 +160,7 @@ def get_config():
     parser.add_argument("--algorithm_name", type=str,
                         default='mappo', choices=[
                             "rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec",
-                            "idqn", "dqn", "iqn", "cvar_dqn", "lagppo",
+                            "idqn", "dqn", "iqn", "cvar_dqn", "lagppo", "lagppo_continuous",
                             "sac_discrete", "sac_continuous",
                         ])
 

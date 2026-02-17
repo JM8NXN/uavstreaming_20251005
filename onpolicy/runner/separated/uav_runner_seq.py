@@ -28,7 +28,7 @@ class UAVRunnerSeq(Runner):
 
         self._pending_qp = None
         self._lagppo_shared_qp_lambda = 0.0
-        self._use_lagppo_constraint = self.algorithm_name == "lagppo"
+        self._use_lagppo_constraint = self.algorithm_name in ("lagppo", "lagppo_continuous")
 
         if self._use_lagppo_constraint:
             alloc_trainer = self.trainer[self.alloc_agent_id]
