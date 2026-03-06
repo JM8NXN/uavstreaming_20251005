@@ -9,6 +9,9 @@ env="uavstream-sac-continuous"
 scenario="chicago"
 algo="sac_continuous"
 exp="continuous"       # Box action space (env_continuous.py)
+time_allocation_mode="equal"
+relay_mode="on"
+tile_split_mode="split"
 num_agents=5
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
@@ -39,6 +42,9 @@ for seed in $(seq 1 "${seed_max}"); do
         --env_name "${env}" \
         --algorithm_name "${algo}" \
         --experiment_name "${exp}" \
+        --time_allocation_mode "${time_allocation_mode}" \
+        --relay_mode "${relay_mode}" \
+        --tile_split_mode "${tile_split_mode}" \
         --scenario_name "${scenario}" \
         --movement_mode "${movement_mode}" \
         --num_agents "${num_agents}" \

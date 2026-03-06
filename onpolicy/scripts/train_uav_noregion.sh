@@ -10,6 +10,9 @@ num_landmarks=3
 num_agents=5
 algo="rmappo"  # "mappo" や "ippo" も選べる
 exp="uav"
+time_allocation_mode="equal"
+relay_mode="on"
+tile_split_mode="no_split"
 seed_max=5
 
 echo "scenario=${scenario}, algo=${algo}, exp=${exp}, seed_max=${seed_max}"
@@ -29,6 +32,9 @@ for seed in $(seq ${seed_max}); do
         --movement_mode ${movement_mode} \
         --algorithm_name ${algo} \
         --experiment_name ${exp} \
+        --time_allocation_mode ${time_allocation_mode} \
+        --relay_mode ${relay_mode} \
+        --tile_split_mode ${tile_split_mode} \
         --scenario_name ${scenario} \
         --num_agents ${num_agents} \
         --seed ${seed} \

@@ -15,6 +15,15 @@ algo="rmappo"               # "mappo", "ippo" でもOK
 exp="eval"
 seed=10000
 
+case "${env}" in
+  non-relay)
+    time_allocation_mode="equal"; relay_mode="off"; tile_split_mode="split" ;;
+  non-tile-split)
+    time_allocation_mode="equal"; relay_mode="on"; tile_split_mode="no_split" ;;
+  *)
+    time_allocation_mode="equal"; relay_mode="on"; tile_split_mode="split" ;;
+esac
+
 # 学習時に使った重み・プロファイル（ログのサブディレクトリにも反映されている想定）
 bitrate_profile="chicago"
 weight_space_jit="0.1"
@@ -63,6 +72,9 @@ for run_path in "${ROOT_DIR}"/run-*; do
     --movement_mode "${movement_mode}" \
     --algorithm_name "${algo}" \
     --experiment_name "${exp}" \
+    --time_allocation_mode "${time_allocation_mode}" \
+    --relay_mode "${relay_mode}" \
+    --tile_split_mode "${tile_split_mode}" \
     --scenario_name "${scenario}" \
     --num_agents "${num_agents}" \
     --num_landmarks "${num_landmarks}" \

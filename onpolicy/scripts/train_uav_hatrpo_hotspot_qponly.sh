@@ -17,6 +17,19 @@ echo "---------------------------------------------"
 for scenario in ${scenarios}; do
     for move in ${movement_mode}; do
         for exp in ${experiments}; do
+            case "${exp}" in
+                eq-div-qp)
+                    time_allocation_mode="equal"; relay_mode="on";  tile_split_mode="no_split" ;;
+                non-relay-qp)
+                    time_allocation_mode="equal"; relay_mode="off"; tile_split_mode="no_split" ;;
+                maxmin-qp)
+                    time_allocation_mode="maxmin"; relay_mode="on"; tile_split_mode="no_split" ;;
+                non-tile-split)
+                    time_allocation_mode="equal"; relay_mode="on"; tile_split_mode="no_split" ;;
+                *)
+                    echo "[ERROR] unsupported exp label: ${exp}" >&2
+                    exit 2 ;;
+            esac
             echo "=== scenario=${scenario}, algo=hatrpo, exp=${exp}, seeds=1..${seed_max} ==="
             for seed in $(seq 1 "${seed_max}"); do
                 for temp_weight in 0.4; do
@@ -33,6 +46,9 @@ for scenario in ${scenarios}; do
                                         --movement_mode "${move}" \
                                         --algorithm_name "hatrpo" \
                                         --experiment_name "${exp}" \
+                                        --time_allocation_mode "${time_allocation_mode}" \
+                                        --relay_mode "${relay_mode}" \
+                                        --tile_split_mode "${tile_split_mode}" \
                                         --scenario_name "${scenario}" \
                                         --num_agents "${num_agents}" \
                                         --seed "${seed}" \

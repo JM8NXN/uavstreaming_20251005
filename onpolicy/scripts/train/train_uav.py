@@ -34,83 +34,63 @@ for candidate in Path(__file__).resolve().parents:
         break
 
 from onpolicy.config import get_config
-from onpolicy.envs.uav.env_maxmin import UAVStreamEnv
-from onpolicy.envs.uav.env_nonrelay import UAVStreamNonRelayEnv
-from onpolicy.envs.uav.env_nonrelay_qp import UAVStreamNonRelayQPEnv
-from onpolicy.envs.uav.env_nontilesplit import UAVStreamNonTileSplitEnv
 from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
-from onpolicy.envs.uav.env_eq_div_qp import UAVStreamEqualDivisionQPEnv
 from onpolicy.envs.uav.env_eq_div_seq import UAVStreamEqualDivisionSeqEnv
 from onpolicy.envs.uav.env_eq_div_seq_cont import UAVStreamEqualDivisionSeqContEnv
-from onpolicy.envs.uav.env_maxmin_qp import UAVStreamMaxminQPEnv
+from onpolicy.envs.uav.env_link_hier import (
+    UAVStreamLinkHierEnv,
+    UAVStreamLinkHierSingleQPEnv,
+)
 from onpolicy.envs.uav.env_continuous_variants import (
-    UAVStreamMaxminContEnv,
-    UAVStreamMaxminQPContEnv,
     UAVStreamEqualDivisionContEnv,
-    UAVStreamEqualDivisionQPContEnv,
-    UAVStreamNonRelayContEnv,
-    UAVStreamNonRelayQPContEnv,
-    UAVStreamNonTileSplitContEnv,
 )
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
-try:
-    from onpolicy.envs.uav.env_continuous import UAVStreamContEnv
-except Exception:
-    UAVStreamContEnv = None
-
-try:
-    from onpolicy.envs.uav.env_test import UAVStreamTestEnv
-except Exception:
-    UAVStreamTestEnv = None
-
 """Train script for UAVs."""
 
-METHOD_TABLE = {
-    "maxmin": UAVStreamEnv,
-    "maxmin-qp": UAVStreamMaxminQPEnv,
-    "eq-div": UAVStreamEqualDivisionEnv,
-    "eq-div-qp": UAVStreamEqualDivisionQPEnv,
-    "eq-div-rb": UAVStreamEqualDivisionEnv,
-    "eq-div-seq": UAVStreamEqualDivisionSeqEnv,
-    "eq-div-rb-seq": UAVStreamEqualDivisionSeqEnv,
-    "non-relay": UAVStreamNonRelayEnv,
-    "non-relay-qp": UAVStreamNonRelayQPEnv,
-    "non-tile-split": UAVStreamNonTileSplitEnv,
-    "maxmin-cont": UAVStreamMaxminContEnv,
-    "maxmin-qp-cont": UAVStreamMaxminQPContEnv,
-    "eq-div-cont": UAVStreamEqualDivisionContEnv,
-    "eq-div-qp-cont": UAVStreamEqualDivisionQPContEnv,
-    "eq-div-rb-cont": UAVStreamEqualDivisionContEnv,
-    "eq-div-seq-cont": UAVStreamEqualDivisionSeqContEnv,
-    "eq-div-rb-seq-cont": UAVStreamEqualDivisionSeqContEnv,
-    "non-relay-cont": UAVStreamNonRelayContEnv,
-    "non-relay-qp-cont": UAVStreamNonRelayQPContEnv,
-    "non-tile-split-cont": UAVStreamNonTileSplitContEnv,
-}
-
-SEQ_EXPERIMENTS = (
-    "eq-div-seq",
-    "eq-div-rb-seq",
-    "eq-div-seq-cont",
-    "eq-div-rb-seq-cont",
-)
 LAGPPO_ALGOS = ("lagppo", "lagppo_continuous")
+SEQ_SUPPORTED_ALGOS = (
+    "rmappo",
+    "lagppo",
+    "lagppo_continuous",
+    "idqn",
+    "dqn",
+    "sac_discrete",
+)
 
-# Recommended for two-stage alpha allocation:
-#   --experiment_name eq-div-rb-seq --algorithm_name rmappo --share_policy --use_centralized_V
-#   --alpha_bins 21 --alpha_max 10.0
 
-if UAVStreamContEnv is not None:
-    METHOD_TABLE["continuous"] = UAVStreamContEnv
-if UAVStreamTestEnv is not None:
-    METHOD_TABLE["test"] = UAVStreamTestEnv
+def _is_seq_mode(all_args):
+    return all_args.time_allocation_mode == "alpha_fairness"
 
-def make_train_env(all_args):
+
+def _is_hier_link_mode(all_args):
+    return getattr(all_args, "link_selection_mode", "greedy_best") == "rl_top2"
+
+
+def _is_continuous_action_algorithm(all_args):
+    return all_args.algorithm_name in ("sac_continuous", "lagppo_continuous")
+
+
+def resolve_env_class(all_args):
+    if _is_hier_link_mode(all_args):
+        if all_args.tile_split_mode == "no_split":
+            return UAVStreamLinkHierSingleQPEnv
+        return UAVStreamLinkHierEnv
+
+    if _is_seq_mode(all_args):
+        if _is_continuous_action_algorithm(all_args):
+            return UAVStreamEqualDivisionSeqContEnv
+        return UAVStreamEqualDivisionSeqEnv
+
+    if _is_continuous_action_algorithm(all_args):
+        return UAVStreamEqualDivisionContEnv
+    return UAVStreamEqualDivisionEnv
+
+
+def make_train_env(all_args, env_cls):
     def get_env_fn(rank):
         def init_env():
-            EnvCls = METHOD_TABLE[all_args.experiment_name]
-            env = EnvCls(all_args)
+            env = env_cls(all_args)
             env.seed(all_args.seed + rank * 1000)
             return env
         return init_env
@@ -120,11 +100,10 @@ def make_train_env(all_args):
         return SubprocVecEnv([get_env_fn(i) for i in range(all_args.n_rollout_threads)])
 
 
-def make_eval_env(all_args):
+def make_eval_env(all_args, env_cls):
     def get_env_fn(rank):
         def init_env():
-            EnvCls = METHOD_TABLE[all_args.experiment_name]
-            env = EnvCls(all_args)
+            env = env_cls(all_args)
             env.seed(all_args.seed * 50000 + rank * 10000)
             return env
         return init_env
@@ -156,13 +135,26 @@ def main(args):
     is_sac = is_sac_discrete or is_sac_continuous
     is_lagppo_discrete = all_args.algorithm_name == "lagppo"
     is_lagppo_continuous = all_args.algorithm_name == "lagppo_continuous"
+    is_hier_link_mode = _is_hier_link_mode(all_args)
 
-    if all_args.experiment_name not in METHOD_TABLE:
-        supported = ", ".join(sorted(METHOD_TABLE.keys()))
+    required_mode_args = ("time_allocation_mode", "relay_mode", "tile_split_mode")
+    missing_mode_args = [k for k in required_mode_args if getattr(all_args, k, None) is None]
+    if missing_mode_args:
         raise ValueError(
-            f"Unsupported --experiment_name '{all_args.experiment_name}'. "
-            f"Supported values: {supported}"
+            "Missing required UAV mode arguments: "
+            + ", ".join(f"--{name}" for name in missing_mode_args)
         )
+
+    is_seq_mode = _is_seq_mode(all_args)
+    env_cls = resolve_env_class(all_args)
+
+    if is_hier_link_mode:
+        if all_args.algorithm_name != "rmappo":
+            raise ValueError("--link_selection_mode rl_top2 currently supports only --algorithm_name rmappo.")
+        if all_args.use_centralized_V:
+            raise ValueError("--link_selection_mode rl_top2 requires --use_centralized_V=False.")
+        if _is_continuous_action_algorithm(all_args) or is_sac or is_value_based:
+            raise ValueError("--link_selection_mode rl_top2 currently supports only discrete rmappo.")
 
     if all_args.algorithm_name == "rmappo":
         print("u are choosing to use rmappo, we set use_recurrent_policy to be True")
@@ -216,19 +208,31 @@ def main(args):
     else:
         raise NotImplementedError
 
-    if all_args.experiment_name in SEQ_EXPERIMENTS:
-        if all_args.algorithm_name not in ("rmappo", "lagppo", "lagppo_continuous", "idqn", "dqn", "sac_discrete", "sac_continuous"):
+    if is_seq_mode:
+        if all_args.algorithm_name not in SEQ_SUPPORTED_ALGOS:
+            supported = ", ".join(SEQ_SUPPORTED_ALGOS)
             raise ValueError(
-                "eq-div-rb-seq/eq-div-seq (+cont) currently supports rmappo/lagppo/lagppo_continuous, "
-                "idqn/dqn, and sac_discrete."
+                f"--time_allocation_mode alpha_fairness supports only: {supported}."
             )
         if is_sac_continuous:
-            raise ValueError("sac_continuous is not supported for eq-div-seq/eq-div-rb-seq variants.")
+            raise ValueError(
+                "--algorithm_name sac_continuous is not supported with --time_allocation_mode alpha_fairness."
+            )
         if all_args.algorithm_name in ("rmappo", "lagppo", "lagppo_continuous"):
-            if all_args.share_policy:
-                raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
             if all_args.use_centralized_V:
-                raise ValueError("eq-div-rb-seq/eq-div-seq requires --use_centralized_V=False (non-CTDE).")
+                raise ValueError(
+                    "alpha_fairness sequential mode requires --use_centralized_V=False (non-CTDE)."
+                )
+            if all_args.share_policy:
+                print(
+                    "[alpha_fairness] share_policy=True: QP agents share Actor/Critic "
+                    "(and Cost Critic for lagppo), allocator policy remains separated."
+                )
+            else:
+                print(
+                    "[alpha_fairness] share_policy=False: allocator and all QP agents "
+                    "use separated policies."
+                )
 
     assert (all_args.share_policy == True and all_args.scenario_name == 'simple_speaker_listener') == False, (
         "The simple_speaker_listener scenario can not use shared policy. Please check the config.py.")
@@ -327,8 +331,8 @@ def main(args):
     np.random.seed(all_args.seed)
 
     # env init
-    envs = make_train_env(all_args)
-    eval_envs = make_eval_env(all_args) if all_args.use_eval else None
+    envs = make_train_env(all_args, env_cls)
+    eval_envs = make_eval_env(all_args, env_cls) if all_args.use_eval else None
     num_agents = len(envs.action_space)
 
     action_space_names = [space.__class__.__name__ for space in envs.action_space]
@@ -363,21 +367,23 @@ def main(args):
 
     # run experiments
     if is_value_based:
-        if all_args.algorithm_name in ("iqn", "cvar_dqn") and all_args.experiment_name in SEQ_EXPERIMENTS:
+        if all_args.algorithm_name in ("iqn", "cvar_dqn") and is_seq_mode:
             raise ValueError("iqn/cvar_dqn currently supports non-sequential environments only.")
 
-        if all_args.experiment_name in SEQ_EXPERIMENTS:
+        if is_seq_mode:
             from onpolicy.runner.dqn.uav_dqn_seq_runner import UAVDQNSeqRunner as Runner
         elif all_args.algorithm_name in ("iqn", "cvar_dqn"):
             from onpolicy.runner.iqn.uav_iqn_runner import UAVIQNRunner as Runner
         else:
             from onpolicy.runner.dqn.uav_dqn_runner import UAVDQNRunner as Runner
     elif is_sac:
-        if all_args.experiment_name in SEQ_EXPERIMENTS:
+        if is_seq_mode:
             from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner as Runner
         else:
             from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
-    elif all_args.experiment_name in SEQ_EXPERIMENTS:
+    elif is_hier_link_mode:
+        from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq as Runner
+    elif is_seq_mode:
         from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner
     elif all_args.algorithm_name in ("happo", "hatrpo"):
         from onpolicy.runner.separated.uav_runner import UAVRunner as Runner

@@ -1,5 +1,6 @@
 import math
-from typing import Callable, Tuple
+import warnings
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 
@@ -29,73 +30,299 @@ def compute_share_maxmin(c_dec: np.ndarray, eps: float) -> np.ndarray:
     return share
 
 
+def _compute_direct_capacity_vector(
+    *,
+    n_uavs: int,
+    total_bandwidth: float,
+    snr_p2u: Callable[[int, int, bool], float],
+    use_prev: bool,
+) -> np.ndarray:
+    u = int(n_uavs)
+    direct = np.zeros(u, dtype=np.float64)
+    for j in range(u):
+        snr_dir = snr_p2u(i_uav=j, j_pilot=j, use_prev=use_prev)
+        direct[j] = float(total_bandwidth) * math.log2(1.0 + snr_dir)
+    return direct
+
+
+def _compute_relay_capacity_matrix(
+    *,
+    n_uavs: int,
+    total_bandwidth: float,
+    eps: float,
+    snr_p2u: Callable[[int, int, bool], float],
+    snr_u2u: Callable[[int, int, bool], float],
+    relay_enabled: bool,
+    use_prev: bool,
+) -> np.ndarray:
+    u = int(n_uavs)
+    relay_cap = np.full((u, u), -np.inf, dtype=np.float64)
+
+    if not relay_enabled:
+        return relay_cap
+
+    for j in range(u):
+        for i in range(u):
+            if i == j:
+                continue
+            snr_u2u_val = snr_u2u(i_tx=j, j_rx=i, use_prev=use_prev)
+            snr_p2u_val = snr_p2u(i_uav=i, j_pilot=j, use_prev=use_prev)
+
+            r1 = float(total_bandwidth) * math.log2(1.0 + snr_u2u_val)
+            r2 = float(total_bandwidth) * math.log2(1.0 + snr_p2u_val)
+            relay_cap[j, i] = (r1 * r2) / max(r1 + r2, float(eps))
+
+    return relay_cap
+
+
+def compute_link_option_summary(
+    *,
+    n_uavs: int,
+    total_bandwidth: float,
+    eps: float,
+    snr_p2u: Callable[[int, int, bool], float],
+    snr_u2u: Callable[[int, int, bool], float],
+    relay_enabled: bool,
+    topk: int = 2,
+) -> Tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
+    u = int(n_uavs)
+    k = max(1, int(topk))
+
+    direct_pred = _compute_direct_capacity_vector(
+        n_uavs=u,
+        total_bandwidth=total_bandwidth,
+        snr_p2u=snr_p2u,
+        use_prev=True,
+    )
+    direct_real = _compute_direct_capacity_vector(
+        n_uavs=u,
+        total_bandwidth=total_bandwidth,
+        snr_p2u=snr_p2u,
+        use_prev=False,
+    )
+    relay_pred = _compute_relay_capacity_matrix(
+        n_uavs=u,
+        total_bandwidth=total_bandwidth,
+        eps=eps,
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
+        relay_enabled=relay_enabled,
+        use_prev=True,
+    )
+    relay_real = _compute_relay_capacity_matrix(
+        n_uavs=u,
+        total_bandwidth=total_bandwidth,
+        eps=eps,
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
+        relay_enabled=relay_enabled,
+        use_prev=False,
+    )
+
+    relay_candidates = np.zeros((u, k), dtype=int)
+    link_option_pred = np.zeros((u, k + 1), dtype=np.float64)
+    link_option_real = np.zeros((u, k + 1), dtype=np.float64)
+    best_relay = np.arange(u, dtype=int)
+    relay_mode = np.zeros(u, dtype=int)
+    best_pred = direct_pred.copy()
+    best_real = direct_real.copy()
+    greedy_link_idx = np.zeros(u, dtype=int)
+
+    for j in range(u):
+        row = relay_pred[j].copy()
+        row[j] = -np.inf
+        ranked = [
+            int(idx)
+            for idx in np.argsort(row)[::-1]
+            if idx != j and np.isfinite(row[idx])
+        ]
+
+        top_relays = ranked[:k]
+        if len(top_relays) < k:
+            top_relays.extend([j] * (k - len(top_relays)))
+
+        relay_candidates[j] = np.asarray(top_relays, dtype=int)
+        link_option_pred[j, 0] = direct_pred[j]
+        link_option_real[j, 0] = direct_real[j]
+
+        for cand_slot, relay_idx in enumerate(top_relays, start=1):
+            if relay_idx == j:
+                link_option_pred[j, cand_slot] = direct_pred[j]
+                link_option_real[j, cand_slot] = direct_real[j]
+            else:
+                link_option_pred[j, cand_slot] = relay_pred[j, relay_idx]
+                link_option_real[j, cand_slot] = relay_real[j, relay_idx]
+
+        if ranked:
+            relay_best = int(ranked[0])
+            relay_best_pred = float(relay_pred[j, relay_best])
+            if relay_best_pred > float(direct_pred[j]):
+                best_relay[j] = relay_best
+                relay_mode[j] = 1
+                best_pred[j] = relay_best_pred
+                best_real[j] = float(relay_real[j, relay_best])
+                greedy_link_idx[j] = 1
+
+    if not relay_enabled:
+        relay_candidates[:] = np.arange(u, dtype=int)[:, None]
+        if k > 1:
+            relay_candidates[:, 1:] = np.arange(u, dtype=int)[:, None]
+        link_option_pred[:, 1:] = direct_pred[:, None]
+        link_option_real[:, 1:] = direct_real[:, None]
+        relay_mode[:] = 0
+        best_relay[:] = np.arange(u, dtype=int)
+        best_pred[:] = direct_pred
+        best_real[:] = direct_real
+        greedy_link_idx[:] = 0
+
+    return (
+        relay_candidates,
+        link_option_pred,
+        link_option_real,
+        best_relay,
+        relay_mode,
+        best_pred,
+        best_real,
+        greedy_link_idx,
+    )
+
+
 def compute_relay_decision(
     n_uavs: int,
-    rb_bandwidth: float,
+    total_bandwidth: float,
     eps: float,
-    snr_p2u_1rb: Callable[[int, int, bool], float],
-    snr_u2u_1rb: Callable[[int, int, bool], float],
+    snr_p2u: Callable[[int, int, bool], float],
+    snr_u2u: Callable[[int, int, bool], float],
     relay_enabled: bool,
     use_prev: bool,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    u = int(n_uavs)
-    best_relay = np.arange(u, dtype=int)
-    relay_mode = np.zeros(u, dtype=int)
-    c_dec = np.zeros(u, dtype=np.float64)
+    if not use_prev:
+        raise ValueError("compute_relay_decision() supports only use_prev=True.")
 
-    for j in range(u):
-        snr_dir = snr_p2u_1rb(i_uav=j, j_pilot=j, use_prev=use_prev)
-        c_best = float(rb_bandwidth) * math.log2(1.0 + snr_dir)
-        i_best = j
+    _, _, _, best_relay, relay_mode, best_pred, _, _ = compute_link_option_summary(
+        n_uavs=int(n_uavs),
+        total_bandwidth=float(total_bandwidth),
+        eps=float(eps),
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
+        relay_enabled=relay_enabled,
+        topk=2,
+    )
+    return best_relay, relay_mode, best_pred
 
-        if relay_enabled:
-            for i in range(u):
-                if i == j:
-                    continue
-                snr_u2u = snr_u2u_1rb(i_tx=j, j_rx=i, use_prev=use_prev)
-                snr_p2u = snr_p2u_1rb(i_uav=i, j_pilot=j, use_prev=use_prev)
 
-                r1 = float(rb_bandwidth) * math.log2(1.0 + snr_u2u)
-                r2 = float(rb_bandwidth) * math.log2(1.0 + snr_p2u)
-                c_relay = (r1 * r2) / max(r1 + r2, float(eps))
+def _resolve_total_bandwidth(
+    total_bandwidth: Optional[float],
+    n_rb: Optional[int],
+    rb_bandwidth: Optional[float],
+) -> float:
+    if total_bandwidth is not None:
+        bw = float(total_bandwidth)
+        if bw <= 0.0:
+            raise ValueError(f"total_bandwidth must be positive, got {total_bandwidth}.")
+        return bw
 
-                if c_relay > c_best:
-                    c_best = c_relay
-                    i_best = i
+    if n_rb is not None or rb_bandwidth is not None:
+        if n_rb is None or rb_bandwidth is None:
+            raise TypeError("Both n_rb and rb_bandwidth are required for legacy RB-mode calls.")
+        warnings.warn(
+            "apply_schedule(n_rb=..., rb_bandwidth=...) is deprecated; "
+            "pass total_bandwidth=... instead.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        bw = float(n_rb) * float(rb_bandwidth)
+        if bw <= 0.0:
+            raise ValueError(
+                f"Legacy RB bandwidth must be positive, got n_rb={n_rb}, rb_bandwidth={rb_bandwidth}."
+            )
+        return bw
 
-        best_relay[j] = i_best
-        relay_mode[j] = 0 if (i_best == j) else 1
-        c_dec[j] = c_best
+    raise TypeError("apply_schedule() missing required keyword argument: 'total_bandwidth'.")
 
-    if not relay_enabled:
-        relay_mode[:] = 0
-        best_relay[:] = np.arange(u, dtype=int)
 
-    return best_relay, relay_mode, c_dec
+def _resolve_snr_functions(
+    snr_p2u: Optional[Callable[[int, int, bool], float]],
+    snr_u2u: Optional[Callable[[int, int, bool], float]],
+    snr_p2u_1rb: Optional[Callable[[int, int, bool], float]],
+    snr_u2u_1rb: Optional[Callable[[int, int, bool], float]],
+) -> Tuple[Callable[[int, int, bool], float], Callable[[int, int, bool], float]]:
+    if snr_p2u is None and snr_p2u_1rb is not None:
+        warnings.warn(
+            "snr_p2u_1rb is deprecated; pass snr_p2u instead.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        snr_p2u = snr_p2u_1rb
+
+    if snr_u2u is None and snr_u2u_1rb is not None:
+        warnings.warn(
+            "snr_u2u_1rb is deprecated; pass snr_u2u instead.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        snr_u2u = snr_u2u_1rb
+
+    if snr_p2u is None or snr_u2u is None:
+        raise TypeError("apply_schedule() requires snr_p2u and snr_u2u callables.")
+
+    return snr_p2u, snr_u2u
 
 
 def apply_schedule(
     *,
     n_uavs: int,
-    n_rb: int,
-    rb_bandwidth: float,
     eps: float,
     share_mode: str,
     relay_enabled: bool,
-    snr_p2u_1rb: Callable[[int, int, bool], float],
-    snr_u2u_1rb: Callable[[int, int, bool], float],
-) -> Tuple[np.ndarray, np.ndarray, bool, np.ndarray, np.ndarray, np.ndarray]:
+    total_bandwidth: Optional[float] = None,
+    snr_p2u: Optional[Callable[[int, int, bool], float]] = None,
+    snr_u2u: Optional[Callable[[int, int, bool], float]] = None,
+    n_rb: Optional[int] = None,
+    rb_bandwidth: Optional[float] = None,
+    snr_p2u_1rb: Optional[Callable[[int, int, bool], float]] = None,
+    snr_u2u_1rb: Optional[Callable[[int, int, bool], float]] = None,
+    return_link_options: bool = False,
+):
     u = int(n_uavs)
-    k = float(n_rb)
-
-    best_relay, relay_mode, c_dec = compute_relay_decision(
-        n_uavs=u,
+    bw = _resolve_total_bandwidth(
+        total_bandwidth=total_bandwidth,
+        n_rb=n_rb,
         rb_bandwidth=rb_bandwidth,
-        eps=eps,
+    )
+    snr_p2u_fn, snr_u2u_fn = _resolve_snr_functions(
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
         snr_p2u_1rb=snr_p2u_1rb,
         snr_u2u_1rb=snr_u2u_1rb,
+    )
+
+    (
+        relay_candidates,
+        link_option_pred,
+        link_option_real,
+        best_relay,
+        relay_mode,
+        c_dec,
+        c_real_best,
+        greedy_link_idx,
+    ) = compute_link_option_summary(
+        n_uavs=u,
+        total_bandwidth=bw,
+        eps=eps,
+        snr_p2u=snr_p2u_fn,
+        snr_u2u=snr_u2u_fn,
         relay_enabled=relay_enabled,
-        use_prev=True,
+        topk=2,
     )
 
     if share_mode == "equal":
@@ -105,21 +332,22 @@ def apply_schedule(
     else:
         raise ValueError(f"Unsupported share_mode: {share_mode}")
 
-    pred = (share * k * c_dec).astype(np.float64)
-
-    c_real = np.zeros(u, dtype=np.float64)
-    for j in range(u):
-        i_best = int(best_relay[j])
-        if i_best == j:
-            snr_dir = snr_p2u_1rb(i_uav=j, j_pilot=j, use_prev=False)
-            c_real[j] = rb_bandwidth * math.log2(1.0 + snr_dir)
-        else:
-            snr_u2u = snr_u2u_1rb(i_tx=j, j_rx=i_best, use_prev=False)
-            snr_p2u = snr_p2u_1rb(i_uav=i_best, j_pilot=j, use_prev=False)
-            r1 = rb_bandwidth * math.log2(1.0 + snr_u2u)
-            r2 = rb_bandwidth * math.log2(1.0 + snr_p2u)
-            c_real[j] = (r1 * r2) / max(r1 + r2, eps)
-
-    achieved_r = (share * k * c_real).astype(np.float64)
+    pred = (share * c_dec).astype(np.float64)
+    achieved_r = (share * c_real_best).astype(np.float64)
     feasible = True
+
+    if return_link_options:
+        return (
+            share,
+            achieved_r,
+            feasible,
+            best_relay,
+            relay_mode,
+            pred,
+            relay_candidates,
+            link_option_pred,
+            link_option_real,
+            greedy_link_idx,
+        )
+
     return share, achieved_r, feasible, best_relay, relay_mode, pred

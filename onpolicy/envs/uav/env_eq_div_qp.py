@@ -10,7 +10,7 @@ class UAVStreamEqualDivisionQPEnv(UAVStreamCoreEnv):
                 relay_enabled=True,
                 encoding_mode="single_qp",
                 obs_mode="full",
-                share_attr="tdma_share_last",
+                share_attr="allocation_share_last",
             ),
             **kwargs,
         )

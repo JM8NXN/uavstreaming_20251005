@@ -10,7 +10,7 @@ class UAVStreamNonRelayEnv(UAVStreamCoreEnv):
                 relay_enabled=False,
                 encoding_mode="tile_split",
                 obs_mode="compact",
-                share_attr="rb_share_last",
+                share_attr="allocation_share_last",
             ),
             **kwargs,
         )

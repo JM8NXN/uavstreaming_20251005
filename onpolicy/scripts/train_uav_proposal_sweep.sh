@@ -12,7 +12,10 @@ movement_mode="ts"     # "mix", "sweep", "ts", "es"
 
 num_agents=4
 algo="rmappo"               # "mappo" or "ippo"
-exp="proposal"              # "non-relay", "non-tile-split", "max-rate", "eq-div-rb"
+exp="proposal"              # "non-relay", "non-tile-split", "max-rate", "eq-div"
+time_allocation_mode="equal"
+relay_mode="on"
+tile_split_mode="split"
 seed_max=1
 
 # GPU が未設定なら 0 を使う
@@ -39,6 +42,9 @@ for scenario in ${scenarios}; do
                 --movement_mode "${movement_mode}" \
                 --algorithm_name "${algo}" \
                 --experiment_name "${exp}" \
+                --time_allocation_mode "${time_allocation_mode}" \
+                --relay_mode "${relay_mode}" \
+                --tile_split_mode "${tile_split_mode}" \
                 --scenario_name "${scenario}" \
                 --num_agents "${num_agents}" \
                 --seed "${seed}" \

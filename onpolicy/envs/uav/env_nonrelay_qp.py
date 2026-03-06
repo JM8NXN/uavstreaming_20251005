@@ -10,7 +10,7 @@ class UAVStreamNonRelayQPEnv(UAVStreamCoreEnv):
                 relay_enabled=False,
                 encoding_mode="single_qp",
                 obs_mode="compact",
-                share_attr="rb_share_last",
+                share_attr="allocation_share_last",
             ),
             **kwargs,
         )

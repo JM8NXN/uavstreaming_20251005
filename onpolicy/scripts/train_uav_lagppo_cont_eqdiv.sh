@@ -8,6 +8,9 @@ scenarios="chicago"
 movement_mode="ts"
 algo="lagppo_continuous"
 exp="eq-div-cont"
+time_allocation_mode="equal"
+relay_mode="on"
+tile_split_mode="split"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
@@ -33,6 +36,9 @@ for scenario in ${scenarios}; do
                                     --movement_mode "${move}" \
                                     --algorithm_name "${algo}" \
                                     --experiment_name "${exp}" \
+                                    --time_allocation_mode "${time_allocation_mode}" \
+                                    --relay_mode "${relay_mode}" \
+                                    --tile_split_mode "${tile_split_mode}" \
                                     --scenario_name "${scenario}" \
                                     --num_agents "${num_agents}" \
                                     --seed "${seed}" \

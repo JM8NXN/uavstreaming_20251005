@@ -18,13 +18,24 @@ class UAVRunnerSeq(Runner):
         if self.use_centralized_V:
             raise ValueError("eq-div-rb-seq/eq-div-seq requires --use_centralized_V=False (non-CTDE).")
 
-        if self.all_args.share_policy:
-            raise ValueError("eq-div-rb-seq/eq-div-seq requires --share_policy (i.e., separated policies).")
-
         self.alloc_agent_id = self.num_agents - 1
         self.qp_agent_ids = list(range(self.alloc_agent_id))
         if len(self.qp_agent_ids) <= 0:
             raise ValueError("eq-div-rb-seq/eq-div-seq requires at least one QP agent.")
+
+        self._share_qp_policy = bool(self.all_args.share_policy)
+        if self._share_qp_policy:
+            self._validate_qp_space_compatibility()
+            self._bind_shared_qp_policy()
+            print(
+                f"[alpha_fairness] shared QP model enabled for agent ids {self.qp_agent_ids}; "
+                f"allocator agent {self.alloc_agent_id} remains separated."
+            )
+        else:
+            print(
+                f"[alpha_fairness] separated model mode for all agents; allocator agent "
+                f"{self.alloc_agent_id}, QP agents {self.qp_agent_ids}."
+            )
 
         self._pending_qp = None
         self._lagppo_shared_qp_lambda = 0.0
@@ -47,6 +58,79 @@ class UAVRunnerSeq(Runner):
             self._lagppo_shared_qp_lambda = float(self.trainer[self.qp_agent_ids[0]].lagrangian_lambda)
             for agent_id in self.qp_agent_ids:
                 self.trainer[agent_id].set_lagrangian_lambda(self._lagppo_shared_qp_lambda)
+
+    @staticmethod
+    def _space_signature(space):
+        space_name = space.__class__.__name__
+        if space_name == "Discrete":
+            return space_name, int(space.n)
+        if space_name == "MultiDiscrete":
+            return space_name, tuple(np.asarray(space.nvec, dtype=np.int64).tolist())
+        if space_name == "Box":
+            return space_name, tuple(space.shape), str(space.dtype)
+        if space_name == "MultiBinary":
+            n = int(space.n) if np.isscalar(space.n) else tuple(np.asarray(space.n).tolist())
+            return space_name, n
+        return space_name, repr(space)
+
+    @classmethod
+    def _space_compatible(cls, left_space, right_space):
+        return cls._space_signature(left_space) == cls._space_signature(right_space)
+
+    def _validate_qp_space_compatibility(self):
+        if len(self.qp_agent_ids) <= 1:
+            return
+
+        master_id = self.qp_agent_ids[0]
+        master_obs = self.envs.observation_space[master_id]
+        master_share_obs = self.envs.share_observation_space[master_id]
+        master_action = self.envs.action_space[master_id]
+
+        for agent_id in self.qp_agent_ids[1:]:
+            obs_space = self.envs.observation_space[agent_id]
+            share_obs_space = self.envs.share_observation_space[agent_id]
+            action_space = self.envs.action_space[agent_id]
+
+            if not self._space_compatible(master_obs, obs_space):
+                raise ValueError(
+                    "share_policy=True requires compatible QP observation spaces. "
+                    f"master agent {master_id}: {self._space_signature(master_obs)}, "
+                    f"agent {agent_id}: {self._space_signature(obs_space)}."
+                )
+            if not self._space_compatible(master_share_obs, share_obs_space):
+                raise ValueError(
+                    "share_policy=True requires compatible QP shared-observation spaces. "
+                    f"master agent {master_id}: {self._space_signature(master_share_obs)}, "
+                    f"agent {agent_id}: {self._space_signature(share_obs_space)}."
+                )
+            if not self._space_compatible(master_action, action_space):
+                raise ValueError(
+                    "share_policy=True requires compatible QP action spaces. "
+                    f"master agent {master_id}: {self._space_signature(master_action)}, "
+                    f"agent {agent_id}: {self._space_signature(action_space)}."
+                )
+
+    def _bind_shared_qp_policy(self):
+        if len(self.qp_agent_ids) <= 1:
+            return
+
+        master_id = self.qp_agent_ids[0]
+        master_policy = self.policy[master_id]
+        master_trainer = self.trainer[master_id]
+
+        for agent_id in self.qp_agent_ids[1:]:
+            self.policy[agent_id] = master_policy
+            self.trainer[agent_id] = master_trainer
+
+    def _apply_lr_decay_unique_policies(self, episode, episodes):
+        visited = set()
+        for agent_id in range(self.num_agents):
+            policy = self.trainer[agent_id].policy
+            policy_id = id(policy)
+            if policy_id in visited:
+                continue
+            policy.lr_decay(episode, episodes)
+            visited.add(policy_id)
 
     def warmup(self):
         alloc_obs = self.envs.reset_allocator().astype(np.float32)
@@ -209,8 +293,7 @@ class UAVRunnerSeq(Runner):
 
         for episode in range(episodes):
             if self.use_linear_lr_decay:
-                for agent_id in range(self.num_agents):
-                    self.trainer[agent_id].policy.lr_decay(episode, episodes)
+                self._apply_lr_decay_unique_policies(episode, episodes)
 
             infos = None
             self._pending_qp = None

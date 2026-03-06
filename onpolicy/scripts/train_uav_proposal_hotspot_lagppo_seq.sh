@@ -3,11 +3,15 @@
 
 set -eu
 
-env="uavstream101"
+env="uavstream102"
 scenarios="chicago"
 movement_mode="ts"
 algo="lagppo"
-exp="eq-div-rb-seq"
+exp="eq-div-seq"
+# time_allocation_mode="alpha_fairness"
+time_allocation_mode="equal"
+relay_mode="on"
+tile_split_mode="split"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
@@ -22,8 +26,8 @@ for scenario in ${scenarios}; do
             for temp_weight in 0.4; do
                 for sp_weight in 1.0; do
                     for stall_penalty in 15.0; do
-                        for num_agents in 4; do
-                            for bandwidth in 9e6; do
+                        for num_agents in 10; do
+                            for bandwidth in 20e6; do
                                 echo "→ ${scenario} | seed ${seed} |"
 
                                 CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
@@ -33,6 +37,9 @@ for scenario in ${scenarios}; do
                                     --movement_mode "${move}" \
                                     --algorithm_name "${algo}" \
                                     --experiment_name "${exp}" \
+                                    --time_allocation_mode "${time_allocation_mode}" \
+                                    --relay_mode "${relay_mode}" \
+                                    --tile_split_mode "${tile_split_mode}" \
                                     --scenario_name "${scenario}" \
                                     --num_agents "${num_agents}" \
                                     --seed "${seed}" \
@@ -57,7 +64,6 @@ for scenario in ${scenarios}; do
                                     --use_eval \
                                     --n_eval_rollout_threads 8 \
                                     --eval_episodes 128 \
-                                    --share_policy \
                                     --use_centralized_V \
                                     --gae_lambda 0.97 \
                                     --cost_gae_lambda 0.97 \
@@ -71,6 +77,7 @@ for scenario in ${scenarios}; do
                                     --uav_speed_mps 5.0 \
                                     --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
+                                    --uav_tx_power_mw 100.0 \
                                     --alpha_bins 5 \
                                     --alpha_max 10.0
                             done

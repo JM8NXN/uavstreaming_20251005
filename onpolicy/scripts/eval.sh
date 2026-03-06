@@ -13,6 +13,15 @@ algo="rmappo"  # "mappo" や "ippo" も選べる
 exp="eval"
 seed_max=1
 
+case "${env}" in
+    non-relay)
+        time_allocation_mode="equal"; relay_mode="off"; tile_split_mode="split" ;;
+    non-tile-split)
+        time_allocation_mode="equal"; relay_mode="on"; tile_split_mode="no_split" ;;
+    *)
+        time_allocation_mode="equal"; relay_mode="on"; tile_split_mode="split" ;;
+esac
+
 echo "scenario=${scenario}, algo=${algo}, exp=${exp}, seed_max=${seed_max}"
 echo "target environment: ${env[@]}"
 echo "movement mode: ${movement_mode[@]}"
@@ -30,6 +39,9 @@ for seed in $(seq ${seed_max}); do
         --movement_mode ${movement_mode} \
         --algorithm_name ${algo} \
         --experiment_name ${exp} \
+        --time_allocation_mode ${time_allocation_mode} \
+        --relay_mode ${relay_mode} \
+        --tile_split_mode ${tile_split_mode} \
         --scenario_name ${scenario} \
         --num_agents ${num_agents} \
         --seed ${seed} \

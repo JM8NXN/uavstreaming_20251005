@@ -152,6 +152,12 @@ def worker(remote, parent_remote, env_fn_wrapper):
                     ob = env.reset()
 
             remote.send((ob, reward, done, info))
+        elif cmd == 'reset_link':
+            ob = env.reset_link()
+            remote.send(ob)
+        elif cmd == 'step_link':
+            ob = env.step_link(data)
+            remote.send(ob)
         elif cmd == 'reset_allocator':
             ob = env.reset_allocator()
             remote.send(ob)
@@ -162,10 +168,10 @@ def worker(remote, parent_remote, env_fn_wrapper):
             ob, reward, done, info = env.step_qp(data)
             if 'bool' in done.__class__.__name__:
                 if done:
-                    ob = env.reset_allocator()
+                    ob = env.reset_link() if hasattr(env, 'reset_link') else env.reset_allocator()
             else:
                 if np.all(done):
-                    ob = env.reset_allocator()
+                    ob = env.reset_link() if hasattr(env, 'reset_link') else env.reset_allocator()
             remote.send((ob, reward, done, info))
         elif cmd == 'reset':
             ob = env.reset()
@@ -289,6 +295,18 @@ class SubprocVecEnv(ShareVecEnv):
     def reset_allocator(self):
         for remote in self.remotes:
             remote.send(('reset_allocator', None))
+        obs = [remote.recv() for remote in self.remotes]
+        return np.stack(obs)
+
+    def reset_link(self):
+        for remote in self.remotes:
+            remote.send(('reset_link', None))
+        obs = [remote.recv() for remote in self.remotes]
+        return np.stack(obs)
+
+    def step_link(self, link_actions):
+        for remote, action in zip(self.remotes, link_actions):
+            remote.send(('step_link', action))
         obs = [remote.recv() for remote in self.remotes]
         return np.stack(obs)
 
@@ -726,6 +744,14 @@ class DummyVecEnv(ShareVecEnv):
         obs = [env.reset_allocator() for env in self.envs]
         return np.stack(obs)
 
+    def reset_link(self):
+        obs = [env.reset_link() for env in self.envs]
+        return np.stack(obs)
+
+    def step_link(self, link_actions):
+        obs = [env.step_link(a) for (a, env) in zip(link_actions, self.envs)]
+        return np.stack(obs)
+
     def step_allocator(self, allocator_actions):
         obs = [env.step_allocator(a) for (a, env) in zip(allocator_actions, self.envs)]
         return np.stack(obs)
@@ -737,10 +763,10 @@ class DummyVecEnv(ShareVecEnv):
         for (i, done) in enumerate(dones):
             if 'bool' in done.__class__.__name__:
                 if done:
-                    obs[i] = self.envs[i].reset_allocator()
+                    obs[i] = self.envs[i].reset_link() if hasattr(self.envs[i], 'reset_link') else self.envs[i].reset_allocator()
             else:
                 if np.all(done):
-                    obs[i] = self.envs[i].reset_allocator()
+                    obs[i] = self.envs[i].reset_link() if hasattr(self.envs[i], 'reset_link') else self.envs[i].reset_allocator()
         return np.stack(obs), np.stack(rews), np.stack(dones), infos
 
     def close(self):

@@ -409,8 +409,10 @@ def get_config():
     # uav streaming parameters
     parser.add_argument("--carrier_frequency", type=float, default=2.0e9,
         help="the carrier frequency.")
-    parser.add_argument("--total_bandwidth", type=float, default=9.0e6,
+    parser.add_argument("--total_bandwidth", type=float, default=20.0e6,
         help="the total bandwidth.")
+    parser.add_argument("--uav_tx_power_mw", type=float, default=100.0,
+        help="UAV transmit power in mW.")
     parser.add_argument("--min_rate_margin", type=float, default=5.0,
         help="the carrier frequency.")
     parser.add_argument("--bitrate_profile", type=str, default="chicago",
@@ -431,6 +433,20 @@ def get_config():
         help="the side length of the SAR region.")
     parser.add_argument("--uav_speed_mps", type=float, default=5.0,
         help="UAV displacement per step.")
+    parser.add_argument("--time_allocation_mode", type=str, default=None,
+        choices=["equal", "maxmin", "alpha_fairness"],
+        help="Time allocation policy mode for UAV env.")
+    parser.add_argument("--relay_mode", type=str, default=None,
+        choices=["on", "off"],
+        help="Whether relay is enabled in UAV env.")
+    parser.add_argument("--tile_split_mode", type=str, default=None,
+        choices=["split", "no_split"],
+        help="Tile encoding mode in UAV env.")
+    parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
+        choices=["greedy_best", "rl_top2"],
+        help="Link selection policy mode for UAV env.")
+    parser.add_argument("--alpha_min", type=float, default=1.0,
+        help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
     parser.add_argument("--alpha_bins", type=int, default=21,
         help="Number of discrete bins for allocator alpha action.")
     parser.add_argument("--alpha_max", type=float, default=10.0,

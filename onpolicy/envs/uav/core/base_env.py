@@ -1,10 +1,11 @@
 import math
+import warnings
 import numpy as np
 import gym
 from gym import spaces 
 
 from .scheduler import apply_schedule
-from .variant_spec import VariantSpec
+from .variant_spec import ALLOCATION_SHARE_ATTR, VariantSpec, normalize_share_attr
 
 
 
@@ -19,13 +20,56 @@ class UAVStreamCoreEnv(gym.Env):
         Initialize the UAV Streaming Environment.
         """
         self.variant_spec = variant_spec
-        self.share_mode = variant_spec.share_mode
-        self.relay_enabled = variant_spec.relay_enabled
-        self.encoding_mode = variant_spec.encoding_mode
-        self.obs_mode = variant_spec.obs_mode
-        self.share_attr = variant_spec.share_attr
+
+        share_mode = variant_spec.share_mode
+        share_attr = normalize_share_attr(variant_spec.share_attr, warn=True)
+        relay_enabled = variant_spec.relay_enabled
+        encoding_mode = variant_spec.encoding_mode
+
+        # Runtime override from CLI parameters.
+        time_allocation_mode = getattr(args, "time_allocation_mode", None)
+        if time_allocation_mode is not None:
+            if time_allocation_mode in ("equal", "maxmin"):
+                share_mode = time_allocation_mode
+            elif time_allocation_mode == "alpha_fairness":
+                # Alpha-fairness is handled by the allocator in seq envs.
+                share_mode = "equal"
+            else:
+                raise ValueError(f"Unsupported time_allocation_mode: {time_allocation_mode}")
+            share_attr = ALLOCATION_SHARE_ATTR
+
+        relay_mode = getattr(args, "relay_mode", None)
+        if relay_mode is not None:
+            if relay_mode == "on":
+                relay_enabled = True
+            elif relay_mode == "off":
+                relay_enabled = False
+            else:
+                raise ValueError(f"Unsupported relay_mode: {relay_mode}")
+
+        tile_split_mode = getattr(args, "tile_split_mode", None)
+        if tile_split_mode is not None:
+            if tile_split_mode == "split":
+                encoding_mode = "tile_split"
+            elif tile_split_mode == "no_split":
+                encoding_mode = "single_qp"
+            else:
+                raise ValueError(f"Unsupported tile_split_mode: {tile_split_mode}")
+
+        obs_mode = variant_spec.obs_mode
+        if not relay_enabled:
+            # When relay is disabled, hide relay-candidate geometry from observations.
+            obs_mode = "compact"
+
+        self.share_mode = share_mode
+        self.relay_enabled = relay_enabled
+        self.encoding_mode = encoding_mode
+        self.obs_mode = obs_mode
+        self.share_attr = normalize_share_attr(share_attr, warn=True)
+        self.link_selection_mode = getattr(args, "link_selection_mode", "greedy_best")
         self.debug = False
         self.eps = 1e-12
+        self._deprecation_warnings_issued = set()
 
         self.n_uavs = args.num_agents
         self.episode_limit = args.episode_length
@@ -68,20 +112,17 @@ class UAVStreamCoreEnv(gym.Env):
         self.nf_a2a_lin = 10 ** (self.nf_a2a_db / 10.0)
         self.nf_a2g_lin = 10 ** (self.nf_a2g_db / 10.0)
 
-        self.psd_limit_w_per_mhz = 10e-3           # 10 mW/MHz
-        psd_w_per_hz = self.psd_limit_w_per_mhz / 1e6
-
-        self.rb_bandwidth = 180.0e3
-        self.tx_power_per_rb = psd_w_per_hz * self.rb_bandwidth
-        self.total_bandwidth = args.total_bandwidth
-        self.n_rb = int(self.total_bandwidth / self.rb_bandwidth)
-        if self.n_uavs != 4:
-            self.n_rb *= self.n_uavs / 4
+        self.total_bandwidth = float(args.total_bandwidth)
+        if self.total_bandwidth <= 0.0:
+            raise ValueError(f"total_bandwidth must be positive, got {self.total_bandwidth}.")
+        self.tx_power_w = float(args.uav_tx_power_mw) * 1e-3
+        if self.tx_power_w <= 0.0:
+            raise ValueError(f"uav_tx_power_mw must be positive, got {args.uav_tx_power_mw}.")
+        self.noise_psd_w_per_hz = self.noise_power
+        self.noise_power_a2g_w = self.noise_psd_w_per_hz * self.total_bandwidth * self.nf_a2g_lin
+        self.noise_power_a2a_w = self.noise_psd_w_per_hz * self.total_bandwidth * self.nf_a2a_lin
 
         self._c0_db = 20.0 * math.log10(self.f_c) + 20.0 * math.log10(4.0 * math.pi / self.c_0)
-        self._noise_a2g = self.noise_power * self.rb_bandwidth * self.nf_a2g_lin
-        self._noise_a2a = self.noise_power * self.rb_bandwidth * self.nf_a2a_lin
-        self._p_rb = self.tx_power_per_rb
 
         self.los_corr_dist_m = 50.0  # 相関距離 [m]（既定=50）
         self.los_state_p2u = np.zeros((self.n_uavs, self.n_uavs), dtype=bool)  # [sender i -> pilot j]
@@ -247,8 +288,8 @@ class UAVStreamCoreEnv(gym.Env):
         self.total_transmission_rate_obs   = np.zeros(self.n_uavs, dtype=np.float64)
 
         self._link_capacity_last = np.zeros(self.n_uavs, dtype=np.float64)
-        self.tdma_share_last = np.full(self.n_uavs, 1.0 / float(max(self.n_uavs, 1)), dtype=np.float64)
-        self.rb_share_last = np.full(self.n_uavs, 1.0 / float(max(self.n_uavs, 1)), dtype=np.float64)
+        default_share = np.full(self.n_uavs, 1.0 / float(max(self.n_uavs, 1)), dtype=np.float64)
+        self._set_allocation_share(default_share)
         self.relay_tdd_beta = np.zeros(self.n_uavs, dtype=np.float64)
 
         self.p2u_distance_prev = np.zeros((self.n_uavs, self.n_uavs), dtype=np.float64)
@@ -258,6 +299,16 @@ class UAVStreamCoreEnv(gym.Env):
         self.agent_relay_flag   = np.zeros(self.n_uavs, dtype=bool)
         self.relay_actions      = np.zeros(self.n_uavs, dtype=int)
         self.relay_uav          = np.zeros(self.n_uavs, dtype=int)
+        self.n_link_candidates = 2
+        self.relay_candidates = np.tile(
+            np.arange(self.n_uavs, dtype=int).reshape(-1, 1),
+            (1, self.n_link_candidates),
+        )
+        self.relay_uav_candidate = self.relay_uav.reshape(-1, 1)
+        self.link_option_pred = np.zeros((self.n_uavs, self.n_link_candidates + 1), dtype=np.float64)
+        self.link_option_real = np.zeros((self.n_uavs, self.n_link_candidates + 1), dtype=np.float64)
+        self.greedy_link_idx = np.zeros(self.n_uavs, dtype=int)
+        self.selected_link_idx = np.zeros(self.n_uavs, dtype=int)
         self.width_horizon      = np.zeros(self.n_uavs, dtype=int)
         self.width_vertical     = np.zeros(self.n_uavs, dtype=int)
 
@@ -279,14 +330,26 @@ class UAVStreamCoreEnv(gym.Env):
 
 
 
+    def _set_allocation_share(self, share):
+        share_arr = np.asarray(share, dtype=np.float64).copy()
+        self.allocation_share_last = share_arr
+        # Backward-compatible aliases
+        self.tdma_share_last = self.allocation_share_last
+        self.rb_share_last = self.allocation_share_last
+
+    def _warn_deprecated_once(self, key: str, message: str):
+        if key in self._deprecation_warnings_issued:
+            return
+        warnings.warn(message, DeprecationWarning, stacklevel=3)
+        self._deprecation_warnings_issued.add(key)
+
     def seed(self, seed=None):
         if seed is None:
             np.random.seed(1)
         else:
             np.random.seed(seed)
 
-    def reset(self):
-        # initialize episode
+    def _reset_episode_stats(self):
         self.steps = 0
         self.prev_quality_log_obs[:] = 0.0
         self.prev_stall_flag_obs[:]  = 0.0
@@ -308,11 +371,9 @@ class UAVStreamCoreEnv(gym.Env):
         self.stats_horizon_action = 0
         self.stats_vertical_north_action = 0
         self.stats_vertical_south_action = 0
-        # self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]
-        # self.u_peak = np.zeros(self.n_uavs)
 
+    def _initialize_episode_positions(self):
         if self.movement_mode == "sweep":
-            # --- 既存: スイープモード（従来コードのまま） ---
             idx = np.arange(self.n_uavs, dtype=float)
             self.sweep_lane_x = (idx + 1.0) / (self.n_uavs + 1.0) * float(self.area_length)
 
@@ -333,21 +394,15 @@ class UAVStreamCoreEnv(gym.Env):
             self.uav_velocities[:, 1] = float(self.uav_speed_mps)
             self.uav_velocities[:, 2] = 0.0
         else:
-            # --- Hotspot SAR: ES + 90° Contour mix ---
-            # パイロットは全員 (500, 0, 0) （= area_side/2, 0）
-            # self.pilot_positions[:, 0] = self.area_length / 2.0
             self.pilot_positions[:, 0] = np.random.uniform(0, self.area_length, size=self.n_uavs)
             self.pilot_positions[:, 1] = np.random.uniform(0, self.area_width, size=self.n_uavs)
             self.pilot_positions[:, 2] = 0.0
-            # 事前に 2D トラジェクトリを全エピソード分生成
             self._init_hotspot_paths()   
 
-            # t=0 の位置
             self.uav_positions[:, 0] = self.hotspot_traj[0, :, 0]
             self.uav_positions[:, 1] = self.hotspot_traj[0, :, 1]
             self.uav_positions[:, 2] = np.random.uniform(self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs)
 
-            # t=0→1 の速度を設定
             delta = self.hotspot_traj[1, :, :] - self.hotspot_traj[0, :, :]
             self.uav_velocities[:, 0] = delta[:, 0] / self.delta_t
             self.uav_velocities[:, 1] = delta[:, 1] / self.delta_t
@@ -357,39 +412,42 @@ class UAVStreamCoreEnv(gym.Env):
             safe  = np.where(vnorm > 0, vnorm, 1.0)
             self.uav_heading = self.uav_velocities[:, :2] / safe
 
-            self._hotspot_t_idx = 0  # いま traj[0] にいる想定            
+            self._hotspot_t_idx = 0
 
-        # まず t=0 の位置でチャネルを初期化
-        self._update_distances_angles()
-        self._init_los_markov()
-        self._init_shadowing()
-
-        # t=0 のチャネルを「ひとつ前」として保存
-        # self.p2u_distance_prev = self.p2u_distance.copy()
-        # self.u2u_distance_prev = self.u2u_distance.copy()
-        # --- "prev" を t=0 で初期化（遅延CSIの初期値） ---
+    def _sync_prev_channel_state(self):
         self.p2u_distance_prev = self.p2u_distance.copy()
         self.u2u_distance_prev = self.u2u_distance.copy()
-        self.sf_p2u_db_prev    = self.sf_p2u_db.copy()
-        self.sf_u2u_db_prev    = self.sf_u2u_db.copy()
+        self.sf_p2u_db_prev = self.sf_p2u_db.copy()
+        self.sf_u2u_db_prev = self.sf_u2u_db.copy()
         self.los_state_p2u_prev = self.los_state_p2u.copy()
         self._last_uav_positions = self.uav_positions.copy()
 
-        # --- reset直後のスロット(t=0)のスループット推定/実現を作る ---
+    def _reset_episode_state(self):
+        self._reset_episode_stats()
+        self._initialize_episode_positions()
+
+        self._update_distances_angles()
+        self._init_los_markov()
+        self._init_shadowing()
+        self._sync_prev_channel_state()
+
+    def reset(self):
+        self._reset_episode_state()
         self._schedule_variant_default()
         self.total_transmission_rate     = self._link_capacity_last.copy()
         self.total_transmission_rate_obs = self._link_capacity_pred_last.copy()
 
-        obs = self._get_obs()
-        return obs
+        return self._get_obs()
 
-    def step(self, actions):
-        # Relay count from previous scheduling decision.
+    def _begin_qp_step(self, transmission_rate=None):
         self.n_relay_stats += int(self.agent_relay_flag.sum())
-
-        self.total_transmission_rate = self._link_capacity_last.copy()
+        if transmission_rate is None:
+            transmission_rate = self._link_capacity_last.copy()
+        self.total_transmission_rate = np.asarray(transmission_rate, dtype=np.float64).copy()
         self.stats_transmission_rate += float(np.sum(self.total_transmission_rate))
         self.reward.fill(0.0)
+
+    def _apply_qp_actions(self, actions):
         stall_flags_qp = np.zeros(self.n_uavs, dtype=np.float32)
 
         if self.encoding_mode == "single_qp":
@@ -523,6 +581,9 @@ class UAVStreamCoreEnv(gym.Env):
             reward_mean = np.mean(self.reward)
             self.reward = np.full_like(self.reward, reward_mean)
 
+        return stall_flags_qp
+
+    def _finalize_qp_step(self, stall_flags_qp):
         reward_n = np.asarray(self.reward, dtype=np.float32).reshape(self.n_uavs, 1)
         self.steps += 1 
         episode_finished = bool(self.steps >= self.episode_limit)
@@ -536,24 +597,25 @@ class UAVStreamCoreEnv(gym.Env):
             "stall_rate_qp": stall_rate_qp,
         }
 
-        self.p2u_distance_prev = self.p2u_distance.copy()
-        self.u2u_distance_prev = self.u2u_distance.copy()
-        self.sf_p2u_db_prev    = self.sf_p2u_db.copy()
-        self.sf_u2u_db_prev    = self.sf_u2u_db.copy()
-        self.los_state_p2u_prev = self.los_state_p2u.copy()
-        self._last_uav_positions = self.uav_positions.copy()
+        return reward_n, np.array(done_n), info_n
+
+    def _advance_channel_state(self):
+        self._sync_prev_channel_state()
         self._move_uavs()
         self._update_distances_angles()
         self._update_los_markov_step()
         self._update_shadowing_step()
 
+    def step(self, actions):
+        self._begin_qp_step()
+        stall_flags_qp = self._apply_qp_actions(actions)
+        reward_n, done_n, info_n = self._finalize_qp_step(stall_flags_qp)
+        self._advance_channel_state()
         self._schedule_variant_default()
-        # Prepare observation for next step: predicted throughput for slot t+1
         self.total_transmission_rate_obs = self._link_capacity_pred_last.copy()
 
-
         obs_n = self._get_obs()
-        return obs_n, reward_n, np.array(done_n), info_n
+        return obs_n, reward_n, done_n, info_n
     
 
     def _bitrate_full_mbps(self, qp):
@@ -707,9 +769,9 @@ class UAVStreamCoreEnv(gym.Env):
         self.sf_u2u_db = 0.5 * (self.sf_u2u_db + self.sf_u2u_db.T)
         np.fill_diagonal(self.sf_u2u_db, 0.0)
 
-    def _snr_p2u_1rb(self, i_uav: int, j_pilot: int, use_prev: bool = False) -> float:
+    def _snr_p2u(self, i_uav: int, j_pilot: int, use_prev: bool = False) -> float:
         """
-        Compute SNR for a single RB on P2U link: tx UAV i_uav -> pilot j_pilot.
+        Compute link SNR for P2U: tx UAV i_uav -> pilot j_pilot.
 
         Args:
             i_uav: transmitter UAV index
@@ -728,14 +790,13 @@ class UAVStreamCoreEnv(gym.Env):
         # Path loss [dB]
         pl_db = 20.0 * math.log10(d) + self._c0_db + sf_db
 
-        # Received power [W] and SNR
-        rx_pow = self._p_rb * (10.0 ** (-pl_db / 10.0))
-        snr = rx_pow / self._noise_a2g
+        path_gain = 10.0 ** (-pl_db / 10.0)
+        snr = (self.tx_power_w * path_gain) / self.noise_power_a2g_w
         return max(float(snr), self.eps)
 
-    def _snr_u2u_1rb(self, i_tx: int, j_rx: int, use_prev: bool = False) -> float:
+    def _snr_u2u(self, i_tx: int, j_rx: int, use_prev: bool = False) -> float:
         """
-        Compute SNR for a single RB on U2U link: tx UAV i_tx -> rx UAV j_rx.
+        Compute link SNR for U2U: tx UAV i_tx -> rx UAV j_rx.
 
         Args:
             i_tx: transmitter UAV index
@@ -750,9 +811,24 @@ class UAVStreamCoreEnv(gym.Env):
 
         pl_db = 20.0 * math.log10(d) + self._c0_db + sf_db
 
-        rx_pow = self._p_rb * (10.0 ** (-pl_db / 10.0))
-        snr = rx_pow / self._noise_a2a
+        path_gain = 10.0 ** (-pl_db / 10.0)
+        snr = (self.tx_power_w * path_gain) / self.noise_power_a2a_w
         return max(float(snr), self.eps)
+
+    # Backward-compatible SNR names (deprecated)
+    def _snr_p2u_1rb(self, i_uav: int, j_pilot: int, use_prev: bool = False) -> float:
+        self._warn_deprecated_once(
+            "_snr_p2u_1rb",
+            "_snr_p2u_1rb() is deprecated; use _snr_p2u() instead.",
+        )
+        return self._snr_p2u(i_uav=i_uav, j_pilot=j_pilot, use_prev=use_prev)
+
+    def _snr_u2u_1rb(self, i_tx: int, j_rx: int, use_prev: bool = False) -> float:
+        self._warn_deprecated_once(
+            "_snr_u2u_1rb",
+            "_snr_u2u_1rb() is deprecated; use _snr_u2u() instead.",
+        )
+        return self._snr_u2u(i_tx=i_tx, j_rx=j_rx, use_prev=use_prev)
 
     def _move_uavs(self):
         """
@@ -1104,15 +1180,27 @@ class UAVStreamCoreEnv(gym.Env):
         self._hotspot_t_idx = 0
         
     def _apply_schedule(self, share_mode: str, relay_enabled: bool, share_attr: str):
-        share, achieved_r, feasible, best_relay, relay_mode, pred = apply_schedule(
+        canonical_share_attr = normalize_share_attr(share_attr, warn=True)
+        (
+            share,
+            achieved_r,
+            feasible,
+            best_relay,
+            relay_mode,
+            pred,
+            relay_candidates,
+            link_option_pred,
+            link_option_real,
+            greedy_link_idx,
+        ) = apply_schedule(
             n_uavs=int(self.n_uavs),
-            n_rb=int(self.n_rb),
-            rb_bandwidth=float(self.rb_bandwidth),
+            total_bandwidth=float(self.total_bandwidth),
             eps=float(self.eps),
             share_mode=share_mode,
             relay_enabled=relay_enabled,
-            snr_p2u_1rb=self._snr_p2u_1rb,
-            snr_u2u_1rb=self._snr_u2u_1rb,
+            snr_p2u=self._snr_p2u,
+            snr_u2u=self._snr_u2u,
+            return_link_options=True,
         )
 
         if not relay_enabled:
@@ -1124,14 +1212,15 @@ class UAVStreamCoreEnv(gym.Env):
         self.agent_relay_flag[:] = relay_mode == 1
         self.relay_uav[:] = best_relay
         self.relay_actions[:] = relay_mode
+        self.relay_candidates[:] = relay_candidates
+        self.link_option_pred[:] = link_option_pred
+        self.link_option_real[:] = link_option_real
+        self.greedy_link_idx[:] = greedy_link_idx
+        self.selected_link_idx[:] = greedy_link_idx
         self.relay_uav_candidate = best_relay.reshape(-1, 1)
 
-        if share_attr == "tdma_share_last":
-            self.tdma_share_last = share.copy()
-            self.rb_share_last = share.copy()
-        else:
-            self.rb_share_last = share.copy()
-            self.tdma_share_last = share.copy()
+        self.share_attr = canonical_share_attr
+        self._set_allocation_share(share)
 
         return share, self._link_capacity_last.copy(), feasible, best_relay, relay_mode
 
@@ -1142,21 +1231,46 @@ class UAVStreamCoreEnv(gym.Env):
             share_attr=self.share_attr,
         )
 
+    def allocate_maxmin_with_relay(self):
+        return self._apply_schedule("maxmin", True, ALLOCATION_SHARE_ATTR)
+
+    def allocate_equal_with_relay(self):
+        return self._apply_schedule("equal", True, ALLOCATION_SHARE_ATTR)
+
+    def allocate_equal_without_relay(self):
+        return self._apply_schedule("equal", False, ALLOCATION_SHARE_ATTR)
+
     # ---- Compatibility wrappers kept for existing callers ----
     def greedy_rb_allocation_with_relay(self, n_rb: int):
         _ = n_rb
-        return self._apply_schedule("maxmin", True, "rb_share_last")
+        self._warn_deprecated_once(
+            "greedy_rb_allocation_with_relay",
+            "greedy_rb_allocation_with_relay() is deprecated; use allocate_maxmin_with_relay() instead.",
+        )
+        return self.allocate_maxmin_with_relay()
 
     def allocate_tdma_equal_with_relay(self):
-        return self._apply_schedule("equal", True, "tdma_share_last")
+        self._warn_deprecated_once(
+            "allocate_tdma_equal_with_relay",
+            "allocate_tdma_equal_with_relay() is deprecated; use allocate_equal_with_relay() instead.",
+        )
+        return self.allocate_equal_with_relay()
 
     def greedy_rb_allocation(self, n_rb: int):
         _ = n_rb
-        return self._apply_schedule("equal", False, "rb_share_last")
+        self._warn_deprecated_once(
+            "greedy_rb_allocation",
+            "greedy_rb_allocation() is deprecated; use allocate_equal_without_relay() instead.",
+        )
+        return self.allocate_equal_without_relay()
 
     def greedy_rb_equal_allocation_with_relay(self, n_rb: int):
         _ = n_rb
-        return self._apply_schedule("equal", True, "rb_share_last")
+        self._warn_deprecated_once(
+            "greedy_rb_equal_allocation_with_relay",
+            "greedy_rb_equal_allocation_with_relay() is deprecated; use allocate_equal_with_relay() instead.",
+        )
+        return self.allocate_equal_with_relay()
 
     def _build_los_vectorizer(self):
         def calc(tx_pos, rx_pos, dist):
@@ -1417,6 +1531,9 @@ class UAVStreamCoreEnv(gym.Env):
             float(self.prev_quality_log_obs[agent_number]),
             float(success_flag),
         ])
+        if self.relay_actions[agent_number] == 0:
+            obs.extend([0.0, 0.0, 0.0])
+            return obs
         for relay_uav in self.relay_uav_candidate[agent_number]:
             obs.extend([
                 self.p2u_distance[agent_number][relay_uav] / self.scale_distance,

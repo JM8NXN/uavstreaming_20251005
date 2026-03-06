@@ -10,18 +10,21 @@ class UAVStreamEqualDivisionSeqContEnv(UAVStreamEqualDivisionSeqEnv):
     def __init__(self, args, **kwargs):
         super().__init__(args, **kwargs)
 
-        self.alpha_min = 1.0
+        self.alpha_min = float(getattr(args, "alpha_min", 1.0))
         self.alpha_max = float(getattr(args, "alpha_max", 10.0))
         if self.alpha_max < self.alpha_min:
             self.alpha_max = self.alpha_min
 
-        self._qp_action_bins = (
-            int(self.n_qp_in_actions),
-            int(self.n_qp_out_actions),
-            int(self.n_width_horizon),
-            int(self.n_width_vertical_north),
-            int(self.n_width_vertical_south),
-        )
+        if getattr(self, "encoding_mode", None) == "single_qp":
+            self._qp_action_bins = (int(self.n_qp_actions),)
+        else:
+            self._qp_action_bins = (
+                int(self.n_qp_in_actions),
+                int(self.n_qp_out_actions),
+                int(self.n_width_horizon),
+                int(self.n_width_vertical_north),
+                int(self.n_width_vertical_south),
+            )
         self._qp_action_dim = len(self._qp_action_bins)
 
         qp_action_space = spaces.Box(low=0.0, high=1.0, shape=(self._qp_action_dim,), dtype=np.float32)

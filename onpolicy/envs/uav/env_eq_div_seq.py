@@ -19,13 +19,11 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         self.n_agents = self.n_uavs + self.n_allocator_agents
         self.alloc_agent_idx = self.n_uavs
 
-        self.alpha_min = 1.0
-        self.alpha_max = 1.0
-        # self.alpha_max = float(getattr(args, "alpha_max", 20.0))
+        self.alpha_min = float(getattr(args, "alpha_min", 1.0))
+        self.alpha_max = float(getattr(args, "alpha_max", 10.0))
         if self.alpha_max < self.alpha_min:
             self.alpha_max = self.alpha_min
-        # self.alpha_bins = int(getattr(args, "alpha_bins", 5))
-        self.alpha_bins = 1
+        self.alpha_bins = int(getattr(args, "alpha_bins", 10))
         self.alpha_bins = max(self.alpha_bins, 2)
 
         self.alpha_fairness_current = self.alpha_min
@@ -76,34 +74,39 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
 
     def allocate_tdma_alpha_with_relay(self, alpha: float):
         u = int(self.n_uavs)
-        b_eff = float(self.rb_bandwidth * self.n_rb)
+        b_eff = float(self.total_bandwidth)
 
         best_relay = np.arange(u, dtype=int)
         relay_mode = np.zeros(u, dtype=int)
         c_dec = np.zeros(u, dtype=np.float64)
 
         for j in range(u):
-            snr_dir = self._snr_p2u_1rb(i_uav=j, j_pilot=j, use_prev=True)
+            snr_dir = self._snr_p2u(i_uav=j, j_pilot=j, use_prev=True)
             c_best = b_eff * math.log2(1.0 + snr_dir)
             i_best = j
 
-            for i in range(u):
-                if i == j:
-                    continue
-                snr_u2u = self._snr_u2u_1rb(i_tx=j, j_rx=i, use_prev=True)
-                snr_p2u = self._snr_p2u_1rb(i_uav=i, j_pilot=j, use_prev=True)
+            if self.relay_enabled:
+                for i in range(u):
+                    if i == j:
+                        continue
+                    snr_u2u = self._snr_u2u(i_tx=j, j_rx=i, use_prev=True)
+                    snr_p2u = self._snr_p2u(i_uav=i, j_pilot=j, use_prev=True)
 
-                r1 = b_eff * math.log2(1.0 + snr_u2u)
-                r2 = b_eff * math.log2(1.0 + snr_p2u)
-                c_relay = (r1 * r2) / max(r1 + r2, self.eps)
+                    r1 = b_eff * math.log2(1.0 + snr_u2u)
+                    r2 = b_eff * math.log2(1.0 + snr_p2u)
+                    c_relay = (r1 * r2) / max(r1 + r2, self.eps)
 
-                if c_relay > c_best:
-                    c_best = c_relay
-                    i_best = i
+                    if c_relay > c_best:
+                        c_best = c_relay
+                        i_best = i
 
             best_relay[j] = i_best
             relay_mode[j] = 0 if (i_best == j) else 1
             c_dec[j] = c_best
+
+        if not self.relay_enabled:
+            relay_mode[:] = 0
+            best_relay[:] = np.arange(u, dtype=int)
 
         tau = self._alpha_fair_tdma_share(c_dec, alpha=float(alpha))
         self._link_capacity_pred_last = (tau * c_dec).astype(np.float64)
@@ -112,11 +115,11 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         for j in range(u):
             i_best = int(best_relay[j])
             if i_best == j:
-                snr_dir = self._snr_p2u_1rb(i_uav=j, j_pilot=j, use_prev=False)
+                snr_dir = self._snr_p2u(i_uav=j, j_pilot=j, use_prev=False)
                 c_real[j] = b_eff * math.log2(1.0 + snr_dir)
             else:
-                snr_u2u = self._snr_u2u_1rb(i_tx=j, j_rx=i_best, use_prev=False)
-                snr_p2u = self._snr_p2u_1rb(i_uav=i_best, j_pilot=j, use_prev=False)
+                snr_u2u = self._snr_u2u(i_tx=j, j_rx=i_best, use_prev=False)
+                snr_p2u = self._snr_p2u(i_uav=i_best, j_pilot=j, use_prev=False)
                 r1 = b_eff * math.log2(1.0 + snr_u2u)
                 r2 = b_eff * math.log2(1.0 + snr_p2u)
                 c_real[j] = (r1 * r2) / max(r1 + r2, self.eps)
@@ -129,8 +132,7 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         self.relay_uav_candidate = best_relay.reshape(-1, 1)
 
         self._link_capacity_last = achieved_r
-        self.tdma_share_last = tau.copy()
-        self.rb_share_last = tau.copy()
+        self._set_allocation_share(tau)
         return tau, achieved_r, True, best_relay, relay_mode
 
     def _get_allocator_obs(self):
