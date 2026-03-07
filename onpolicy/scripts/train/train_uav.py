@@ -149,6 +149,8 @@ def main(args):
     env_cls = resolve_env_class(all_args)
 
     if is_hier_link_mode:
+        if int(all_args.link_candidate_count) < 1:
+            raise ValueError("--link_candidate_count must be >= 1 when --link_selection_mode rl_top2 is enabled.")
         if all_args.algorithm_name != "rmappo":
             raise ValueError("--link_selection_mode rl_top2 currently supports only --algorithm_name rmappo.")
         if all_args.use_centralized_V:

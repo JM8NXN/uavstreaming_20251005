@@ -7,11 +7,12 @@ env="uavstream102"
 scenarios="chicago"
 movement_mode="ts"
 algo="rmappo"
-exp="rl-link-top2-split"
 time_allocation_mode="equal"
 relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_top2"
+link_candidate_count="${LINK_CANDIDATE_COUNT:-2}"
+exp="rl-link-top${link_candidate_count}-split"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
@@ -41,6 +42,7 @@ for scenario in ${scenarios}; do
                                     --relay_mode "${relay_mode}" \
                                     --tile_split_mode "${tile_split_mode}" \
                                     --link_selection_mode "${link_selection_mode}" \
+                                    --link_candidate_count "${link_candidate_count}" \
                                     --scenario_name "${scenario}" \
                                     --num_agents "${num_agents}" \
                                     --seed "${seed}" \

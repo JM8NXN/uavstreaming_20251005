@@ -12,7 +12,7 @@ movement_mode="ts"     # "mix", "sweep", "ts", "es"
 
 # num_agents=4
 algo="rmappo"               # "dqn" or "sac_discrete"
-exp="obs_masked"          # "non-relay", "non-tile-split", "max-rate", "eq-div-seq"
+exp="obs_masked2"          # "non-relay", "non-tile-split", "max-rate", "eq-div-seq"
 time_allocation_mode="equal"
 relay_mode="on"
 tile_split_mode="split"
