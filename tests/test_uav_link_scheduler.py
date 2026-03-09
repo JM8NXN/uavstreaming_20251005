@@ -2,6 +2,7 @@ import sys
 import types
 
 import numpy as np
+import pytest
 
 
 class _Flags:
@@ -17,7 +18,10 @@ if "absl" not in sys.modules:
     sys.modules["absl"] = absl_module
     sys.modules["absl.flags"] = flags_module
 
-from onpolicy.envs.uav.core.scheduler import compute_link_option_summary
+from onpolicy.envs.uav.core.scheduler import (
+    compute_link_option_summary,
+    compute_share_alpha_fair,
+)
 
 
 def test_compute_link_option_summary_orders_top2_candidates():
@@ -99,3 +103,67 @@ def test_compute_link_option_summary_pads_when_not_enough_relays():
     assert relay_mode.tolist() == [0]
     assert greedy_idx.tolist() == [0]
     assert np.allclose(best_pred, best_real)
+
+
+def test_compute_link_option_summary_respects_requested_topk():
+    direct_snr = np.array([3.0, 3.0, 3.0, 3.0], dtype=np.float64)
+    relay_u2u = np.array(
+        [
+            [0.0, 100.0, 70.0, 40.0],
+            [90.0, 0.0, 50.0, 30.0],
+            [80.0, 60.0, 0.0, 20.0],
+            [75.0, 55.0, 35.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    relay_p2u = relay_u2u.copy()
+
+    def snr_p2u(i_uav, j_pilot, use_prev):
+        if i_uav == j_pilot:
+            return float(direct_snr[j_pilot])
+        return float(relay_p2u[j_pilot, i_uav])
+
+    def snr_u2u(i_tx, j_rx, use_prev):
+        return float(relay_u2u[i_tx, j_rx])
+
+    relay_candidates, link_option_pred, link_option_real, *_ = compute_link_option_summary(
+        n_uavs=4,
+        total_bandwidth=1.0,
+        eps=1e-12,
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
+        relay_enabled=True,
+        topk=3,
+    )
+
+    assert relay_candidates.shape == (4, 3)
+    assert link_option_pred.shape == (4, 4)
+    assert link_option_real.shape == (4, 4)
+    assert relay_candidates[0].tolist() == [1, 2, 3]
+    assert np.all(link_option_pred[0, 1:] <= link_option_pred[0, 1])
+
+
+def test_compute_share_alpha_fair_matches_equal_at_alpha_one():
+    capacity = np.array([3.0, 6.0, 12.0], dtype=np.float64)
+    share = compute_share_alpha_fair(capacity, eps=1e-12, alpha=1.0)
+    assert np.allclose(share, np.full(3, 1.0 / 3.0))
+
+
+def test_compute_share_alpha_fair_matches_maxmin_at_alpha_minus_one():
+    capacity = np.array([2.0, 4.0, 8.0], dtype=np.float64)
+    share = compute_share_alpha_fair(capacity, eps=1e-12, alpha=-1.0)
+    expected = np.array([4.0 / 7.0, 2.0 / 7.0, 1.0 / 7.0], dtype=np.float64)
+    assert np.allclose(share, expected)
+
+
+def test_compute_share_alpha_fair_returns_valid_distribution_for_positive_alpha():
+    capacity = np.array([2.0, 4.0, 8.0], dtype=np.float64)
+    share = compute_share_alpha_fair(capacity, eps=1e-12, alpha=2.0)
+    assert np.all(share >= 0.0)
+    assert np.isclose(np.sum(share), 1.0)
+
+
+@pytest.mark.parametrize("alpha", [0.0, -2.0])
+def test_compute_share_alpha_fair_rejects_invalid_alpha(alpha):
+    with pytest.raises(ValueError):
+        compute_share_alpha_fair(np.array([1.0, 2.0], dtype=np.float64), eps=1e-12, alpha=alpha)

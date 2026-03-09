@@ -1,6 +1,6 @@
 #!/bin/sh
 # Lagrangian PPO discrete-action (non-seq) with:
-#   time_allocation=equal, relay=on, tile_split=split
+#   time_allocation=alpha_fixed(alpha=1.0), relay=on, tile_split=split
 
 set -eu
 
@@ -8,8 +8,9 @@ env="uavstream101"
 scenarios="chicago"
 movement_mode="ts"
 algo="lagppo"
-exp="lagppo-discrete-eq-relay-split"
-time_allocation_mode="equal"
+exp="lagppo-discrete-alphafixed-a1p0-relay-split"
+time_allocation_mode="alpha_fixed"
+fixed_alpha="1.0"
 relay_mode="on"
 tile_split_mode="split"
 seed_max=5
@@ -38,6 +39,7 @@ for scenario in ${scenarios}; do
                                     --algorithm_name "${algo}" \
                                     --experiment_name "${exp}" \
                                     --time_allocation_mode "${time_allocation_mode}" \
+                                    --fixed_alpha "${fixed_alpha}" \
                                     --relay_mode "${relay_mode}" \
                                     --tile_split_mode "${tile_split_mode}" \
                                     --scenario_name "${scenario}" \

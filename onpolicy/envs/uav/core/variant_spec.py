@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 import warnings
 
-ShareMode = Literal["equal", "maxmin"]
+ShareMode = Literal["equal", "maxmin", "alpha_fixed"]
 EncodingMode = Literal["tile_split", "single_qp"]
 ObsMode = Literal["full", "compact"]
 ShareAttr = Literal["allocation_share_last", "tdma_share_last", "rb_share_last"]

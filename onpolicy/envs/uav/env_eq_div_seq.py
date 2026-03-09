@@ -3,6 +3,7 @@ import numpy as np
 from gym import spaces
 
 from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
+from onpolicy.envs.uav.core.scheduler import compute_share_alpha_fair
 
 
 class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
@@ -55,23 +56,6 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         ratio = idx / float(self.alpha_bins - 1)
         return float(self.alpha_min + ratio * (self.alpha_max - self.alpha_min))
 
-    def _alpha_fair_tdma_share(self, per_link_capacity: np.ndarray, alpha: float) -> np.ndarray:
-        u = int(self.n_uavs)
-        if u <= 0:
-            return np.zeros(0, dtype=np.float64)
-
-        a = max(float(alpha), self.alpha_min)
-        if abs(a - 1.0) < 1e-8:
-            return np.full(u, 1.0 / float(u), dtype=np.float64)
-
-        c = np.maximum(np.asarray(per_link_capacity, dtype=np.float64), self.eps)
-        exponent = (1.0 - a) / a
-        w = np.power(c, exponent)
-        s = float(np.sum(w))
-        if (not np.isfinite(s)) or s <= self.eps:
-            return np.full(u, 1.0 / float(u), dtype=np.float64)
-        return (w / s).astype(np.float64)
-
     def allocate_tdma_alpha_with_relay(self, alpha: float):
         u = int(self.n_uavs)
         b_eff = float(self.total_bandwidth)
@@ -108,7 +92,7 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
             relay_mode[:] = 0
             best_relay[:] = np.arange(u, dtype=int)
 
-        tau = self._alpha_fair_tdma_share(c_dec, alpha=float(alpha))
+        tau = compute_share_alpha_fair(c_dec, self.eps, float(alpha))
         self._link_capacity_pred_last = (tau * c_dec).astype(np.float64)
 
         c_real = np.zeros(u, dtype=np.float64)

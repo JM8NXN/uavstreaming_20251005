@@ -1,128 +1,178 @@
-# MAPPO
+# Multi-UAV Reinforcement Learning for Video Streaming
 
-## New Update！！！We support SMAC V2 now～
+This repository contains a multi-agent UAV video-streaming environment and training code for both cooperative and independent reinforcement learning methods. The current codebase focuses on bitrate allocation, relay selection, and encoding decisions rather than on the original benchmark suite shipped with upstream MAPPO.
 
-Chao Yu*, Akash Velu*, Eugene Vinitsky, Jiaxuan Gao, Yu Wang, Alexandre Bayen, and Yi Wu. 
+The main training entrypoint is [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py). The repository supports deterministic `alpha_fixed` allocation, sequential `alpha_fairness` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_top2`. Legacy `equal` and `maxmin` allocation names are still accepted as compatibility aliases. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
 
-This repository implements MAPPO, a multi-agent variant of PPO. The implementation in this repositorory is used in the paper "The Surprising Effectiveness of PPO in Cooperative Multi-Agent Games" (https://arxiv.org/abs/2103.01955). This repository is heavily based on https://github.com/ikostrikov/pytorch-a2c-ppo-acktr-gail. We also make the off-policy repo public, please feel free to try that. [off-policy link](https://github.com/marlbenchmark/off-policy)
+This repository is adapted from the MAPPO/on-policy codebase and extended for UAV streaming experiments.
 
-<font color="red"> All hyperparameters and training curves are reported in appendix, we would strongly suggest to double check the important factors before runing the code, such as the rollout threads, episode length, ppo epoch, mini-batches, clip term and so on. <font color='red'>Besides, we have updated the newest results on google football testbed and suggestions about the episode length and parameter-sharing in appendix, welcome to check that. </font>
+## Key capabilities
 
-<font color="red"> We have recently noticed that a lot of papers do not reproduce the mappo results correctly, probably due to the rough hyper-parameters description. We have updated training scripts for each map or scenario in /train/train_xxx_scripts/*.sh. Feel free to try that.</font>
+- UAV streaming environment variants under [onpolicy/envs/uav](onpolicy/envs/uav)
+- On-policy and off-policy training support through [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py)
+- Sequential `alpha_fairness` mode for two-stage allocation
+- Hierarchical top-k relay link selection via `rl_top2`
+- Unit tests for the link scheduler and hierarchical link environment
 
+## Repository layout
 
-## Environments supported:
+- [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py): main UAV training and eval entrypoint
+- [onpolicy/config.py](onpolicy/config.py): shared CLI arguments and UAV experiment flags
+- [onpolicy/envs/uav](onpolicy/envs/uav): UAV streaming environments, schedulers, and variants
+- [onpolicy/runner](onpolicy/runner): runners for MAPPO-style, Lagrangian PPO, DQN/IQN, SAC, and sequential variants
+- [onpolicy/scripts](onpolicy/scripts): example training, evaluation, and result-management shell scripts
+- [tests](tests): focused tests for the hierarchical link-selection stack
 
-- [StarCraftII (SMAC)](https://github.com/oxwhirl/smac)
-- [Hanabi](https://github.com/deepmind/hanabi-learning-environment)
-- [Multiagent Particle-World Environments (MPEs)](https://github.com/openai/multiagent-particle-envs)
-- [Google Research Football (GRF)](https://github.com/google-research/football)
-- [StarCraftII (SMAC) v2](https://github.com/oxwhirl/smacv2)
+## Setup
 
-## 1. Usage
-**WARNING: by default all experiments assume a shared policy by all agents i.e. there is one neural network shared by all agents**
+Run commands from the repository root.
 
-All core code is located within the onpolicy folder. The algorithms/ subfolder contains algorithm-specific code
-for MAPPO. 
+Recommended setup:
 
-* The envs/ subfolder contains environment wrapper implementations for the MPEs, SMAC, and Hanabi. 
-
-* Code to perform training rollouts and policy updates are contained within the runner/ folder - there is a runner for 
-each environment. 
-
-* Executable scripts for training with default hyperparameters can be found in the scripts/ folder. The files are named
-in the following manner: train_algo_environment.sh. Within each file, the map name (in the case of SMAC and the MPEs) can be altered. 
-* Python training scripts for each environment can be found in the scripts/train/ folder. 
-
-* The config.py file contains relevant hyperparameter and env settings. Most hyperparameters are defaulted to the ones
-used in the paper; however, please refer to the appendix for a full list of hyperparameters used. 
-
-
-## 2. Installation
-
- Here we give an example installation on CUDA == 10.1. For non-GPU & other CUDA version installation, please refer to the [PyTorch website](https://pytorch.org/get-started/locally/). We remark that this repo. does not depend on a specific CUDA version, feel free to use any CUDA version suitable on your own computer.
-
-``` Bash
-# create conda environment
-conda create -n marl python==3.6.1
+```bash
+conda env create -f environment.yaml
 conda activate marl
-pip install torch==1.5.1+cu101 torchvision==0.6.1+cu101 -f https://download.pytorch.org/whl/torch_stable.html
-```
-
-```
-# install on-policy package
-cd on-policy
 pip install -e .
 ```
 
-Even though we provide requirement.txt, it may have redundancy. We recommend that the user try to install other required packages by running the code and finding which required package hasn't installed yet.
+Notes:
 
-### 2.1 StarCraftII [4.10](http://blzdistsc2-a.akamaihd.net/Linux/SC2.4.10.zip)
+- [environment.yaml](environment.yaml) is the legacy reproducibility environment shipped with the repo.
+- [requirements.txt](requirements.txt) exists, but `pip install -e .` is still recommended so `onpolicy` imports resolve cleanly.
+- If you do not install the package, run commands such as `pytest` with `PYTHONPATH=.`
 
-   
+## Quick start
 
-``` Bash
-unzip SC2.4.10.zip
-# password is iagreetotheeula
-echo "export SC2PATH=~/StarCraftII/" >> ~/.bashrc
+Canonical direct command:
+
+```bash
+python onpolicy/scripts/train/train_uav.py \
+  --env_name uavstream102 \
+  --movement_mode ts \
+  --algorithm_name rmappo \
+  --experiment_name proposal \
+  --time_allocation_mode alpha_fixed \
+  --fixed_alpha 1.0 \
+  --relay_mode on \
+  --tile_split_mode split \
+  --scenario_name chicago \
+  --num_agents 10 \
+  --seed 1 \
+  --n_training_threads 8 \
+  --n_rollout_threads 40 \
+  --episode_length 200 \
+  --num_env_steps 5000000 \
+  --hidden_size 128 \
+  --actor_layer_N 2 \
+  --critic_layer_N 2 \
+  --lr 1.5e-4 \
+  --critic_lr 1.0e-4 \
+  --ppo_epoch 4 \
+  --num_mini_batch 4 \
+  --clip_param 0.3 \
+  --gae_lambda 0.97 \
+  --weight_temp_jit 0.4 \
+  --weight_space_jit 1.0 \
+  --stall_penalty 15.0 \
+  --qp_penalty 0.1 \
+  --uav_speed_mps 5.0 \
+  --total_bandwidth 20e6 \
+  --uav_tx_power_mw 100.0 \
+  --use_eval \
+  --n_eval_rollout_threads 8 \
+  --eval_episodes 128
 ```
 
-* download SMAC Maps, and move it to `~/StarCraftII/Maps/`.
+Representative shell-script entrypoints:
 
-* To use a stableid, copy `stableid.json` from https://github.com/Blizzard/s2client-proto.git to `~/StarCraftII/`.
+- [train_uav_proposal_hotspot.sh](onpolicy/scripts/train_uav_proposal_hotspot.sh): hotspot RMAPPO run with deterministic `alpha_fixed` allocation (`alpha=1.0`), relay enabled, and tile split
+- [train_uav_proposal_hotspot_linkseq.sh](onpolicy/scripts/train_uav_proposal_hotspot_linkseq.sh): hierarchical link-selection run with `rl_top2` and tile split
+- [train_uav_proposal_hotspot_linkseq_qp.sh](onpolicy/scripts/train_uav_proposal_hotspot_linkseq_qp.sh): hierarchical link-selection run with `rl_top2` and single-QP encoding
+- [train_uav_lagppo_continuous_alphafair_split.sh](onpolicy/scripts/train_uav_lagppo_continuous_alphafair_split.sh): continuous Lagrangian PPO example for `alpha_fairness`
 
-For SMAC v2, please refer to https://github.com/oxwhirl/smacv2.git. Make sure you have the `32x32_flat.SC2Map` map file in your `SMAC_Maps` folder.
+## Experiment modes and important flags
 
-### 2.2 Hanabi
-Environment code for Hanabi is developed from the open-source environment code, but has been slightly modified to fit the algorithms used here.  
-To install, execute the following:
-``` Bash
-pip install cffi
-cd envs/hanabi
-mkdir build & cd build
-cmake ..
-make -j
-```
-Here are all hanabi [models](https://drive.google.com/drive/folders/1RIcP_rG9NY9UzaWfFsIncDcjASk5h4Nx?usp=sharing).
+- Required UAV mode flags for training are `--movement_mode`, `--time_allocation_mode`, `--relay_mode`, and `--tile_split_mode`
+- `movement_mode`: `sweep`, `es`, `ts`, `mix` for the UAV mobility pattern
+- `scenario_name`: `chicago`, `miami` for the bitrate/profile setting used by the environment
+- `algorithm_name`: parser-supported choices are `rmappo`, `mappo`, `happo`, `hatrpo`, `mat`, `mat_dec`, `idqn`, `dqn`, `iqn`, `cvar_dqn`, `lagppo`, `lagppo_continuous`, `sac_discrete`, and `sac_continuous`; UAV-focused choices are `rmappo`, `lagppo`, `lagppo_continuous`, `dqn`, `idqn`, `iqn`, `sac_discrete`, and `sac_continuous`
+- `time_allocation_mode`: `alpha_fixed` for deterministic alpha-fair scheduling and `alpha_fairness` for sequential allocator-agent mode; legacy `equal` and `maxmin` remain available as compatibility aliases
+- `fixed_alpha`: deterministic alpha value used when `time_allocation_mode=alpha_fixed`; `1.0` gives equal share and `-1.0` reproduces max-min
+- `relay_mode`: `on` or `off` to enable or disable relay transmission
+- `tile_split_mode`: `split` for tile-wise encoding or `no_split` for single-QP encoding
+- `link_selection_mode`: `greedy_best` for heuristic link selection or `rl_top2` for hierarchical RL-based selection
+- `link_candidate_count`: number of relay candidates exposed when `link_selection_mode=rl_top2`
+- `alpha_min`, `alpha_bins`, `alpha_max`: discrete action range for the allocator agent in `alpha_fairness`
 
-### 2.3 MPE
+See [onpolicy/config.py](onpolicy/config.py) for the full argument list.
 
-``` Bash
-# install this package first
-pip install seaborn
-```
+## Mode constraints and caveats
 
-There are 3 Cooperative scenarios in MPE:
+The CLI accepts many combinations, but [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py) enforces additional constraints:
 
-* simple_spread
-* simple_speaker_listener, which is 'Comm' scenario in paper
-* simple_reference
+- `rl_top2` currently supports only discrete `rmappo`
+- `rl_top2` requires `link_candidate_count >= 1`
+- `rl_top2` requires centralized-V to be disabled
+- `alpha_fairness` supports only `rmappo`, `lagppo`, `lagppo_continuous`, `idqn`, `dqn`, and `sac_discrete`
+- `sac_continuous` is not supported with `alpha_fairness`
+- For `rmappo`, `lagppo`, and `lagppo_continuous` in `alpha_fairness`, centralized-V must be disabled
 
-### 2.4 GRF
+Important CLI caveat:
 
-Please see the [football](https://github.com/google-research/football/blob/master/README.md) repository to install the football environment.
+- Several legacy flags in [onpolicy/config.py](onpolicy/config.py) use `argparse` `store_false`, so passing the flag disables the feature even if the name sounds positive.
+- `--use_wandb` disables WandB and falls back to local TensorBoard logging.
+- `--use_centralized_V` disables centralized value training.
+- `--share_policy` disables shared policies and switches to separated policies.
 
-## 3.Train
-Here we use train_mpe.sh as an example:
-```
-cd onpolicy/scripts
-chmod +x ./train_mpe.sh
-./train_mpe.sh
-```
-Local results are stored in subfold scripts/results. Note that we use Weights & Bias as the default visualization platform; to use Weights & Bias, please register and login to the platform first. More instructions for using Weights&Bias can be found in the official [documentation](https://docs.wandb.ai/). Adding the `--use_wandb` in command line or in the .sh file will use Tensorboard instead of Weights & Biases. 
+## Logging and output directories
 
-We additionally provide `./eval_hanabi_forward.sh` for evaluating the hanabi score over 100k trials. 
+Training and evaluation outputs are written under:
 
-## 4. Publication
-
-If you find this repository useful, please cite our [paper](https://arxiv.org/abs/2103.01955):
-```
-@inproceedings{
-yu2022the,
-title={The Surprising Effectiveness of {PPO} in Cooperative Multi-Agent Games},
-author={Chao Yu and Akash Velu and Eugene Vinitsky and Jiaxuan Gao and Yu Wang and Alexandre Bayen and Yi Wu},
-booktitle={Thirty-sixth Conference on Neural Information Processing Systems Datasets and Benchmarks Track},
-year={2022}
-}
+```text
+onpolicy/scripts/results/<env_name>/<algorithm>/<scenario>/<movement>/agents-<num_agents>/<penalty_tag>/<experiment_name>/{training|evaluation}
 ```
 
+`penalty_tag` is derived from the temporal jitter weight, spatial jitter weight, and stall penalty in [train_uav.py](onpolicy/scripts/train/train_uav.py).
+
+Logging behavior:
+
+- WandB is enabled by default.
+- Passing `--use_wandb` switches to local TensorBoard logging because the flag is defined with `store_false`.
+- Several provided shell scripts contain hard-coded, user-specific WandB entity values in `--user_name`; replace those before running them in your own environment.
+- `--wandb_name` appears in some scripts but is not part of the documented parser interface. It is only tolerated because the training script uses `parse_known_args`.
+
+## Evaluation
+
+Evaluation uses the same entrypoint, [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py), with `--eval_only` and a pretrained model directory:
+
+```bash
+python onpolicy/scripts/train/train_uav.py \
+  --env_name uavstream102 \
+  --movement_mode ts \
+  --algorithm_name rmappo \
+  --experiment_name proposal \
+  --time_allocation_mode alpha_fixed \
+  --fixed_alpha 1.0 \
+  --relay_mode on \
+  --tile_split_mode split \
+  --scenario_name chicago \
+  --num_agents 10 \
+  --eval_only \
+  --model_dir /path/to/model/files \
+  --eval_episodes 128 \
+  --n_eval_rollout_threads 8
+```
+
+## Testing
+
+Verified test command:
+
+```bash
+PYTHONPATH=. pytest -q tests/test_uav_link_scheduler.py tests/test_uav_link_hier_env.py
+```
+
+These tests cover:
+
+- top-k relay candidate ordering and padding in the scheduler
+- hierarchical link-environment stage ordering
+- reward consistency between link, allocator, and QP stages

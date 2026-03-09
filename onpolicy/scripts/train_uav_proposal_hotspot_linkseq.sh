@@ -7,12 +7,13 @@ env="uavstream102"
 scenarios="chicago"
 movement_mode="ts"
 algo="rmappo"
-time_allocation_mode="equal"
+time_allocation_mode="alpha_fixed"
+fixed_alpha="-1"
 relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_top2"
 link_candidate_count="${LINK_CANDIDATE_COUNT:-2}"
-exp="rl-link-top${link_candidate_count}-split"
+exp="rl-link-top${link_candidate_count}-split-alphafixed-maxmin"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
@@ -23,7 +24,8 @@ echo "---------------------------------------------"
 for scenario in ${scenarios}; do
     for move in ${movement_mode}; do
         echo "=== scenario=${scenario}, algo=${algo}, exp=${exp}, seeds=1..${seed_max} ==="
-        for seed in $(seq 1 "${seed_max}"); do
+        for seed in $(seq 1 1); do
+        # for seed in $(seq 2 "${seed_max}"); do
             for temp_weight in 0.4; do
                 for sp_weight in 1.0; do
                     for stall_penalty in 15.0; do
@@ -39,6 +41,7 @@ for scenario in ${scenarios}; do
                                     --algorithm_name "${algo}" \
                                     --experiment_name "${exp}" \
                                     --time_allocation_mode "${time_allocation_mode}" \
+                                    --fixed_alpha "${fixed_alpha}" \
                                     --relay_mode "${relay_mode}" \
                                     --tile_split_mode "${tile_split_mode}" \
                                     --link_selection_mode "${link_selection_mode}" \
@@ -74,9 +77,7 @@ for scenario in ${scenarios}; do
                                     --uav_speed_mps 5.0 \
                                     --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
-                                    --uav_tx_power_mw 100.0 \
-                                    --alpha_bins 5 \
-                                    --alpha_max 10.0
+                                    --uav_tx_power_mw 100.0
                             done
                         done
                     done

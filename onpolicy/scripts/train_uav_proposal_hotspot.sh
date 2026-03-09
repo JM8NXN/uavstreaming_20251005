@@ -12,8 +12,9 @@ movement_mode="ts"     # "mix", "sweep", "ts", "es"
 
 # num_agents=4
 algo="rmappo"               # "dqn" or "sac_discrete"
-exp="obs_masked2"          # "non-relay", "non-tile-split", "max-rate", "eq-div-seq"
-time_allocation_mode="equal"
+exp="obs_masked2-alphafixed-a1p0"          # "non-relay", "non-tile-split", "max-rate", "eq-div-seq"
+time_allocation_mode="alpha_fixed"
+fixed_alpha="1.0"
 relay_mode="on"
 tile_split_mode="split"
 seed_max=5
@@ -49,6 +50,7 @@ for scenario in ${scenarios}; do
                                 --algorithm_name "${algo}" \
                                 --experiment_name "${exp}" \
                                 --time_allocation_mode "${time_allocation_mode}" \
+                                --fixed_alpha "${fixed_alpha}" \
                                 --relay_mode "${relay_mode}" \
                                 --tile_split_mode "${tile_split_mode}" \
                                 --scenario_name "${scenario}" \
@@ -82,9 +84,7 @@ for scenario in ${scenarios}; do
                                 --uav_speed_mps 5.0 \
                                 --qp_penalty 0.1 \
                                 --total_bandwidth "${bandwidth}" \
-                                --uav_tx_power_mw 100.0 \
-                                --alpha_bins 5 \
-                                --alpha_max 10.0
+                                --uav_tx_power_mw 100.0
                             done
                         done
                     done

@@ -5,6 +5,15 @@ from typing import Callable, Optional, Tuple
 import numpy as np
 
 
+def validate_alpha_fairness_alpha(alpha: float) -> float:
+    a = float(alpha)
+    if abs(a + 1.0) < 1e-8:
+        return -1.0
+    if a <= 0.0:
+        raise ValueError(f"alpha must be > 0 or exactly -1, got {alpha}.")
+    return a
+
+
 def compute_share_equal(n_uavs: int) -> np.ndarray:
     if n_uavs <= 0:
         return np.zeros(0, dtype=np.float64)
@@ -28,6 +37,27 @@ def compute_share_maxmin(c_dec: np.ndarray, eps: float) -> np.ndarray:
 
     share[mask] = invc[mask] / denom
     return share
+
+
+def compute_share_alpha_fair(c_dec: np.ndarray, eps: float, alpha: float) -> np.ndarray:
+    c_dec = np.asarray(c_dec, dtype=np.float64)
+    n_uavs = int(c_dec.shape[0])
+    if n_uavs <= 0:
+        return np.zeros(0, dtype=np.float64)
+
+    a = validate_alpha_fairness_alpha(alpha)
+    if a == -1.0:
+        return compute_share_maxmin(c_dec, eps)
+    if abs(a - 1.0) < 1e-8:
+        return compute_share_equal(n_uavs)
+
+    c = np.maximum(c_dec, float(eps))
+    exponent = (1.0 - a) / a
+    w = np.power(c, exponent)
+    s = float(np.sum(w))
+    if np.any(~np.isfinite(w)) or (not np.isfinite(s)) or s <= float(eps):
+        return compute_share_equal(n_uavs)
+    return (w / s).astype(np.float64)
 
 
 def _compute_direct_capacity_vector(
@@ -283,7 +313,9 @@ def apply_schedule(
     n_uavs: int,
     eps: float,
     share_mode: str,
+    fixed_alpha: Optional[float] = None,
     relay_enabled: bool,
+    topk: int = 2,
     total_bandwidth: Optional[float] = None,
     snr_p2u: Optional[Callable[[int, int, bool], float]] = None,
     snr_u2u: Optional[Callable[[int, int, bool], float]] = None,
@@ -322,13 +354,17 @@ def apply_schedule(
         snr_p2u=snr_p2u_fn,
         snr_u2u=snr_u2u_fn,
         relay_enabled=relay_enabled,
-        topk=2,
+        topk=topk,
     )
 
     if share_mode == "equal":
         share = compute_share_equal(u)
     elif share_mode == "maxmin":
         share = compute_share_maxmin(c_dec, eps)
+    elif share_mode == "alpha_fixed":
+        if fixed_alpha is None:
+            raise TypeError("apply_schedule(share_mode='alpha_fixed') requires fixed_alpha.")
+        share = compute_share_alpha_fair(c_dec, eps, fixed_alpha)
     else:
         raise ValueError(f"Unsupported share_mode: {share_mode}")
 
