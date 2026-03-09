@@ -23,7 +23,7 @@ echo "---------------------------------------------"
 for scenario in ${scenarios}; do
     for move in ${movement_mode}; do
         echo "=== scenario=${scenario}, algo=${algo}, exp=${exp}, seeds=1..${seed_max} ==="
-        for seed in $(seq 1 1); do
+        for seed in $(seq 1 "${seed_max}"); do
             for temp_weight in 0.4; do
                 for sp_weight in 1.0; do
                     for stall_penalty in 15.0; do
