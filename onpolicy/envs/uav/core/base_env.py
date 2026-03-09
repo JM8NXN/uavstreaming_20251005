@@ -1,10 +1,11 @@
 import math
 import warnings
+from typing import Optional
 import numpy as np
 import gym
 from gym import spaces 
 
-from .scheduler import apply_schedule
+from .scheduler import apply_schedule, validate_alpha_fairness_alpha
 from .variant_spec import ALLOCATION_SHARE_ATTR, VariantSpec, normalize_share_attr
 
 
@@ -22,6 +23,7 @@ class UAVStreamCoreEnv(gym.Env):
         self.variant_spec = variant_spec
 
         share_mode = variant_spec.share_mode
+        fixed_alpha = 1.0 if share_mode == "equal" else -1.0 if share_mode == "maxmin" else None
         share_attr = normalize_share_attr(variant_spec.share_attr, warn=True)
         relay_enabled = variant_spec.relay_enabled
         encoding_mode = variant_spec.encoding_mode
@@ -29,14 +31,28 @@ class UAVStreamCoreEnv(gym.Env):
         # Runtime override from CLI parameters.
         time_allocation_mode = getattr(args, "time_allocation_mode", None)
         if time_allocation_mode is not None:
-            if time_allocation_mode in ("equal", "maxmin"):
-                share_mode = time_allocation_mode
+            if time_allocation_mode == "equal":
+                share_mode = "alpha_fixed"
+                fixed_alpha = 1.0
+            elif time_allocation_mode == "maxmin":
+                share_mode = "alpha_fixed"
+                fixed_alpha = -1.0
+            elif time_allocation_mode == "alpha_fixed":
+                share_mode = "alpha_fixed"
+                fixed_alpha = validate_alpha_fairness_alpha(getattr(args, "fixed_alpha", 1.0))
             elif time_allocation_mode == "alpha_fairness":
                 # Alpha-fairness is handled by the allocator in seq envs.
                 share_mode = "equal"
+                fixed_alpha = None
+            elif time_allocation_mode in ("residual_discrete", "residual_continuous"):
+                share_mode = "equal"
+                fixed_alpha = None
             else:
                 raise ValueError(f"Unsupported time_allocation_mode: {time_allocation_mode}")
             share_attr = ALLOCATION_SHARE_ATTR
+        elif fixed_alpha is not None:
+            share_mode = "alpha_fixed"
+            fixed_alpha = validate_alpha_fairness_alpha(fixed_alpha)
 
         relay_mode = getattr(args, "relay_mode", None)
         if relay_mode is not None:
@@ -62,6 +78,7 @@ class UAVStreamCoreEnv(gym.Env):
             obs_mode = "compact"
 
         self.share_mode = share_mode
+        self.fixed_alpha = fixed_alpha
         self.relay_enabled = relay_enabled
         self.encoding_mode = encoding_mode
         self.obs_mode = obs_mode
@@ -299,7 +316,9 @@ class UAVStreamCoreEnv(gym.Env):
         self.agent_relay_flag   = np.zeros(self.n_uavs, dtype=bool)
         self.relay_actions      = np.zeros(self.n_uavs, dtype=int)
         self.relay_uav          = np.zeros(self.n_uavs, dtype=int)
-        self.n_link_candidates = 2
+        self.n_link_candidates = int(getattr(args, "link_candidate_count", 2))
+        if self.n_link_candidates < 1:
+            raise ValueError(f"link_candidate_count must be >= 1, got {self.n_link_candidates}.")
         self.relay_candidates = np.tile(
             np.arange(self.n_uavs, dtype=int).reshape(-1, 1),
             (1, self.n_link_candidates),
@@ -1179,7 +1198,13 @@ class UAVStreamCoreEnv(gym.Env):
 
         self._hotspot_t_idx = 0
         
-    def _apply_schedule(self, share_mode: str, relay_enabled: bool, share_attr: str):
+    def _apply_schedule(
+        self,
+        share_mode: str,
+        relay_enabled: bool,
+        share_attr: str,
+        fixed_alpha: Optional[float] = None,
+    ):
         canonical_share_attr = normalize_share_attr(share_attr, warn=True)
         (
             share,
@@ -1197,9 +1222,11 @@ class UAVStreamCoreEnv(gym.Env):
             total_bandwidth=float(self.total_bandwidth),
             eps=float(self.eps),
             share_mode=share_mode,
+            fixed_alpha=fixed_alpha,
             relay_enabled=relay_enabled,
             snr_p2u=self._snr_p2u,
             snr_u2u=self._snr_u2u,
+            topk=self.n_link_candidates,
             return_link_options=True,
         )
 
@@ -1229,13 +1256,17 @@ class UAVStreamCoreEnv(gym.Env):
             share_mode=self.share_mode,
             relay_enabled=self.relay_enabled,
             share_attr=self.share_attr,
+            fixed_alpha=self.fixed_alpha,
         )
 
+    def allocate_alpha_with_relay(self, alpha: float):
+        return self._apply_schedule("alpha_fixed", True, ALLOCATION_SHARE_ATTR, fixed_alpha=alpha)
+
     def allocate_maxmin_with_relay(self):
-        return self._apply_schedule("maxmin", True, ALLOCATION_SHARE_ATTR)
+        return self.allocate_alpha_with_relay(-1.0)
 
     def allocate_equal_with_relay(self):
-        return self._apply_schedule("equal", True, ALLOCATION_SHARE_ATTR)
+        return self.allocate_alpha_with_relay(1.0)
 
     def allocate_equal_without_relay(self):
         return self._apply_schedule("equal", False, ALLOCATION_SHARE_ATTR)
@@ -1513,6 +1544,7 @@ class UAVStreamCoreEnv(gym.Env):
         # los_flag = 1.0 if self.los_state_p2u[agent_number, agent_number] else 0.0
         stall_flag = float(self.prev_stall_flag_obs[agent_number])
         success_flag = 1.0 - stall_flag
+        relay_active = bool(self.relay_actions[agent_number])
         if self.obs_mode == "compact":
             obs.extend([
                 self.p2u_distance[agent_number][agent_number] / self.scale_distance,
@@ -1524,14 +1556,14 @@ class UAVStreamCoreEnv(gym.Env):
             return obs
 
         obs.extend([
-            self.p2u_distance[agent_number][agent_number] / self.scale_distance,
-            self.angles_deg[agent_number][agent_number] / self.scale_degree,
+            0.0 if relay_active else self.p2u_distance[agent_number][agent_number] / self.scale_distance,
+            0.0 if relay_active else self.angles_deg[agent_number][agent_number] / self.scale_degree,
             float(self.relay_actions[agent_number]),
             self.total_transmission_rate_obs[agent_number] / self.scale_transmission_rate,
             float(self.prev_quality_log_obs[agent_number]),
             float(success_flag),
         ])
-        if self.relay_actions[agent_number] == 0:
+        if not relay_active:
             obs.extend([0.0, 0.0, 0.0])
             return obs
         for relay_uav in self.relay_uav_candidate[agent_number]:

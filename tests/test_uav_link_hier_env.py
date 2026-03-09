@@ -25,12 +25,23 @@ from onpolicy.envs.uav.env_link_hier import (  # noqa: E402
 )
 
 
-def _make_args(tile_split_mode="split", time_allocation_mode="equal", num_agents=4):
+def _make_args(
+    tile_split_mode="split",
+    time_allocation_mode="equal",
+    num_agents=4,
+    link_candidate_count=2,
+    fixed_alpha=1.0,
+    residual_bins=7,
+    residual_mix=0.35,
+    allocator_softmax_temp=1.0,
+):
     return Namespace(
         time_allocation_mode=time_allocation_mode,
+        fixed_alpha=fixed_alpha,
         relay_mode="on",
         tile_split_mode=tile_split_mode,
         link_selection_mode="rl_top2",
+        link_candidate_count=link_candidate_count,
         num_agents=num_agents,
         episode_length=4,
         movement_mode="ts",
@@ -51,6 +62,9 @@ def _make_args(tile_split_mode="split", time_allocation_mode="equal", num_agents
         alpha_min=1.0,
         alpha_bins=5,
         alpha_max=10.0,
+        residual_bins=residual_bins,
+        residual_mix=residual_mix,
+        allocator_softmax_temp=allocator_softmax_temp,
     )
 
 
@@ -58,7 +72,7 @@ def test_link_obs_matches_geometry():
     env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
     obs = env.reset_link()
 
-    assert obs.shape == (env.n_uavs, 8)
+    assert obs.shape == (env.n_uavs, 11)
     cand0 = int(env.relay_candidates[0, 0])
     cand1 = int(env.relay_candidates[0, 1])
     expected = np.array(
@@ -71,6 +85,9 @@ def test_link_obs_matches_geometry():
             env.u2u_distance[0, cand1] / env.scale_distance,
             env.p2u_distance[0, cand1] / env.scale_distance,
             env.angles_deg[0, cand1] / env.scale_degree,
+            env.link_option_pred[0, 0] / env.scale_transmission_rate,
+            env.link_option_pred[0, 1] / env.scale_transmission_rate,
+            env.link_option_pred[0, 2] / env.scale_transmission_rate,
         ],
         dtype=np.float32,
     )
@@ -84,14 +101,78 @@ def test_stage_order_is_enforced():
         env.step_qp([[0, 0, 0, 0, 0] for _ in range(env.n_uavs)])
 
 
+def test_link_candidate_count_controls_obs_actions_and_stats():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", link_candidate_count=3))
+    obs = env.reset_link()
+
+    assert env.n_link_candidates == 3
+    assert env.link_obs_dim == 15
+    assert obs.shape == (env.n_uavs, env.link_obs_dim)
+    assert env.action_space[0].n == 4
+    assert np.allclose(
+        obs[0, -4:],
+        env.link_option_pred[0] / env.scale_transmission_rate,
+    )
+
+    _ = env.step_link([[3] for _ in range(env.n_uavs)])
+    stats = env.get_stats()
+    assert "link_cand3_ratio" in stats
+
+
 def test_allocator_stage_is_optional():
     env_no_alloc = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="equal"))
+    env_alpha_fixed = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="alpha_fixed", fixed_alpha=1.0)
+    )
     env_alloc = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="alpha_fairness"))
 
     assert env_no_alloc.use_allocator_stage is False
     assert len(env_no_alloc.action_space) == env_no_alloc.n_uavs * 2
+    assert env_alpha_fixed.use_allocator_stage is False
+    assert len(env_alpha_fixed.action_space) == env_alpha_fixed.n_uavs * 2
     assert env_alloc.use_allocator_stage is True
     assert len(env_alloc.action_space) == env_alloc.n_uavs * 2 + 1
+
+
+def test_alpha_fixed_minus_one_matches_legacy_maxmin_share():
+    env_legacy = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="maxmin"))
+    env_fixed = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="alpha_fixed", fixed_alpha=-1.0)
+    )
+
+    env_legacy.seed(7)
+    env_legacy.reset_link()
+    env_fixed.seed(7)
+    env_fixed.reset_link()
+    link_actions = [[0] for _ in range(env_legacy.n_uavs)]
+
+    env_legacy.step_link(link_actions)
+    env_fixed.step_link(link_actions)
+
+    assert np.allclose(env_legacy.allocation_share_last, env_fixed.allocation_share_last)
+
+
+def test_alpha_fixed_one_matches_legacy_equal_share():
+    env_legacy = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="equal"))
+    env_fixed = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="alpha_fixed", fixed_alpha=1.0)
+    )
+
+    env_legacy.seed(11)
+    env_legacy.reset_link()
+    env_fixed.seed(11)
+    env_fixed.reset_link()
+    link_actions = [[0] for _ in range(env_legacy.n_uavs)]
+
+    env_legacy.step_link(link_actions)
+    env_fixed.step_link(link_actions)
+
+    assert np.allclose(env_legacy.allocation_share_last, env_fixed.allocation_share_last)
+
+
+def test_alpha_fixed_rejects_invalid_alpha():
+    with pytest.raises(ValueError):
+        UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="alpha_fixed", fixed_alpha=0.0))
 
 
 @pytest.mark.parametrize(
@@ -105,14 +186,58 @@ def test_stage_rewards_match_final_qoe(env_cls, tile_split_mode, qp_actions):
     env = env_cls(_make_args(tile_split_mode=tile_split_mode, time_allocation_mode="alpha_fairness"))
     _ = env.reset_link()
     alloc_obs = env.step_link([[0] for _ in range(env.n_uavs)])
-    assert alloc_obs.shape == (env.n_uavs,)
+    assert alloc_obs.shape == (5 * env.n_uavs,)
     qp_obs = env.step_allocator([0])
     assert qp_obs.shape == (env.n_uavs, env._qp_obs_dim)
 
     next_link_obs, rewards, dones, info = env.step_qp(qp_actions(env.n_uavs))
-    assert next_link_obs.shape == (env.n_uavs, 8)
+    assert next_link_obs.shape == (env.n_uavs, 11)
     assert rewards.shape == (env.n_agents, 1)
     assert dones.shape == (env.n_agents,)
     assert np.allclose(rewards[env.link_agent_ids, 0], rewards[env.qp_agent_ids, 0])
     assert np.isclose(rewards[env.alloc_agent_idx, 0], np.mean(rewards[env.qp_agent_ids, 0]))
     assert np.allclose(info["individual_reward"], rewards[:, 0])
+
+
+def test_alpha_fairness_allocator_stage_reports_alpha_stats():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="alpha_fairness"))
+    _ = env.reset_link()
+    _ = env.step_link([[0] for _ in range(env.n_uavs)])
+    _ = env.step_allocator([0])
+    _, _, _, info = env.step_qp([[0, 0, 0, 0, 0] for _ in range(env.n_uavs)])
+
+    assert "alpha_current" in info["stats"]
+    assert "alpha_mean" in info["stats"]
+
+
+@pytest.mark.parametrize(
+    "time_allocation_mode,allocator_action",
+    [
+        ("residual_discrete", lambda env: np.full(env.n_uavs, env.residual_bins // 2, dtype=np.int64)),
+        ("residual_continuous", lambda env: np.full(env.n_uavs, 0.5, dtype=np.float32)),
+    ],
+)
+def test_residual_allocator_stage_reports_share_stats(time_allocation_mode, allocator_action):
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode=time_allocation_mode))
+    _ = env.reset_link()
+    alloc_obs = env.step_link([[0] for _ in range(env.n_uavs)])
+
+    assert alloc_obs.shape == (5 * env.n_uavs,)
+
+    _ = env.step_allocator(allocator_action(env))
+    stats = env.get_stats()
+
+    for key in ("allocator_mode", "allocator_share_entropy", "allocator_l1_from_equal", "allocator_top1_share"):
+        assert key in stats
+
+
+def test_residual_allocator_neutral_action_recovers_equal_share():
+    env_discrete = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="residual_discrete"))
+    tau_discrete = env_discrete._compute_residual_share(
+        np.full(env_discrete.n_uavs, env_discrete.residual_bins // 2, dtype=np.int64)
+    )
+    assert np.allclose(tau_discrete, np.full(env_discrete.n_uavs, 1.0 / env_discrete.n_uavs))
+
+    env_cont = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="residual_continuous"))
+    tau_cont = env_cont._compute_residual_share(np.full(env_cont.n_uavs, 0.5, dtype=np.float32))
+    assert np.allclose(tau_cont, np.full(env_cont.n_uavs, 1.0 / env_cont.n_uavs))

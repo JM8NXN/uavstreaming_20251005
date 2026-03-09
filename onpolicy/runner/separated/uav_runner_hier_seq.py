@@ -19,7 +19,11 @@ class UAVRunnerHierSeq(Runner):
             raise ValueError("Hierarchical link-selection mode requires --use_centralized_V=False.")
 
         self.n_uavs = int(self.all_args.num_agents)
-        self.use_allocator_stage = self.all_args.time_allocation_mode == "alpha_fairness"
+        self.use_allocator_stage = self.all_args.time_allocation_mode in (
+            "alpha_fairness",
+            "residual_discrete",
+            "residual_continuous",
+        )
         self.link_agent_ids = list(range(self.n_uavs))
         self.alloc_agent_id = self.n_uavs if self.use_allocator_stage else None
         self.qp_agent_offset = self.n_uavs + (1 if self.use_allocator_stage else 0)

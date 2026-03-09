@@ -1,6 +1,17 @@
 import argparse
 
 
+def _parse_fixed_alpha(raw_value):
+    value = float(raw_value)
+    if abs(value + 1.0) < 1e-8:
+        return -1.0
+    if value <= 0.0:
+        raise argparse.ArgumentTypeError(
+            f"--fixed_alpha must be > 0 or exactly -1, got {raw_value}."
+        )
+    return value
+
+
 def get_config():
     """
     The configuration parser for common hyperparameters of all environment. 
@@ -434,8 +445,10 @@ def get_config():
     parser.add_argument("--uav_speed_mps", type=float, default=5.0,
         help="UAV displacement per step.")
     parser.add_argument("--time_allocation_mode", type=str, default=None,
-        choices=["equal", "maxmin", "alpha_fairness"],
+        choices=["equal", "maxmin", "alpha_fixed", "alpha_fairness", "residual_discrete", "residual_continuous"],
         help="Time allocation policy mode for UAV env.")
+    parser.add_argument("--fixed_alpha", type=_parse_fixed_alpha, default=1.0,
+        help="Fixed alpha used by deterministic alpha-fair scheduling; use 1.0 for equal share or -1 for max-min.")
     parser.add_argument("--relay_mode", type=str, default=None,
         choices=["on", "off"],
         help="Whether relay is enabled in UAV env.")
@@ -444,13 +457,21 @@ def get_config():
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
         choices=["greedy_best", "rl_top2"],
-        help="Link selection policy mode for UAV env.")
+        help="Link selection policy mode for UAV env. rl_top2 uses a configurable candidate count via --link_candidate_count.")
+    parser.add_argument("--link_candidate_count", type=int, default=2,
+        help="Number of relay candidates exposed to the hierarchical link-selection policy.")
     parser.add_argument("--alpha_min", type=float, default=1.0,
         help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
     parser.add_argument("--alpha_bins", type=int, default=21,
         help="Number of discrete bins for allocator alpha action.")
     parser.add_argument("--alpha_max", type=float, default=10.0,
         help="Upper bound of alpha-fairness parameter selected by the allocator agent.")
+    parser.add_argument("--residual_bins", type=int, default=7,
+        help="Number of discrete bins per UAV for the residual allocator.")
+    parser.add_argument("--residual_mix", type=float, default=0.35,
+        help="Mixture weight between equal share and the residual allocator policy share.")
+    parser.add_argument("--allocator_softmax_temp", type=float, default=1.0,
+        help="Softmax temperature used when converting residual allocator logits into shares.")
     
     
     return parser

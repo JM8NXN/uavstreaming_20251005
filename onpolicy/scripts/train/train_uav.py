@@ -67,6 +67,10 @@ def _is_hier_link_mode(all_args):
     return getattr(all_args, "link_selection_mode", "greedy_best") == "rl_top2"
 
 
+def _is_residual_allocator_mode(all_args):
+    return getattr(all_args, "time_allocation_mode", None) in ("residual_discrete", "residual_continuous")
+
+
 def _is_continuous_action_algorithm(all_args):
     return all_args.algorithm_name in ("sac_continuous", "lagppo_continuous")
 
@@ -136,6 +140,7 @@ def main(args):
     is_lagppo_discrete = all_args.algorithm_name == "lagppo"
     is_lagppo_continuous = all_args.algorithm_name == "lagppo_continuous"
     is_hier_link_mode = _is_hier_link_mode(all_args)
+    is_residual_allocator_mode = _is_residual_allocator_mode(all_args)
 
     required_mode_args = ("time_allocation_mode", "relay_mode", "tile_split_mode")
     missing_mode_args = [k for k in required_mode_args if getattr(all_args, k, None) is None]
@@ -147,6 +152,12 @@ def main(args):
 
     is_seq_mode = _is_seq_mode(all_args)
     env_cls = resolve_env_class(all_args)
+
+    if is_residual_allocator_mode and not is_hier_link_mode:
+        raise ValueError(
+            "--time_allocation_mode residual_discrete/residual_continuous is supported only with "
+            "--link_selection_mode rl_top2."
+        )
 
     if is_hier_link_mode:
         if int(all_args.link_candidate_count) < 1:
