@@ -12,7 +12,7 @@ relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_top2"
 link_candidate_count="${LINK_CANDIDATE_COUNT:-2}"
-exp="rl-link-top${link_candidate_count}-split-residual-continuous"
+exp="rl-link-top${link_candidate_count}-split-residual-continuous-obs-added1"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
