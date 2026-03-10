@@ -57,6 +57,12 @@ SEQ_SUPPORTED_ALGOS = (
     "dqn",
     "sac_discrete",
 )
+HIER_ALLOCATOR_MODES = (
+    "residual_discrete",
+    "residual_continuous",
+    "target_rate_discrete",
+    "target_rate_continuous",
+)
 
 
 def _is_seq_mode(all_args):
@@ -68,7 +74,11 @@ def _is_hier_link_mode(all_args):
 
 
 def _is_residual_allocator_mode(all_args):
-    return getattr(all_args, "time_allocation_mode", None) in ("residual_discrete", "residual_continuous")
+    return getattr(all_args, "time_allocation_mode", None) in HIER_ALLOCATOR_MODES[:2]
+
+
+def _is_target_rate_allocator_mode(all_args):
+    return getattr(all_args, "time_allocation_mode", None) in HIER_ALLOCATOR_MODES[2:]
 
 
 def _is_continuous_action_algorithm(all_args):
@@ -141,6 +151,7 @@ def main(args):
     is_lagppo_continuous = all_args.algorithm_name == "lagppo_continuous"
     is_hier_link_mode = _is_hier_link_mode(all_args)
     is_residual_allocator_mode = _is_residual_allocator_mode(all_args)
+    is_target_rate_allocator_mode = _is_target_rate_allocator_mode(all_args)
 
     required_mode_args = ("time_allocation_mode", "relay_mode", "tile_split_mode")
     missing_mode_args = [k for k in required_mode_args if getattr(all_args, k, None) is None]
@@ -153,9 +164,9 @@ def main(args):
     is_seq_mode = _is_seq_mode(all_args)
     env_cls = resolve_env_class(all_args)
 
-    if is_residual_allocator_mode and not is_hier_link_mode:
+    if (is_residual_allocator_mode or is_target_rate_allocator_mode) and not is_hier_link_mode:
         raise ValueError(
-            "--time_allocation_mode residual_discrete/residual_continuous is supported only with "
+            f"--time_allocation_mode {all_args.time_allocation_mode} is supported only with "
             "--link_selection_mode rl_top2."
         )
 

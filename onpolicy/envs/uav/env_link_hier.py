@@ -12,13 +12,24 @@ from onpolicy.envs.uav.core.scheduler import (
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
     """Three-stage env: link selection -> optional allocator -> QP."""
 
-    _ALLOCATOR_STAGE_MODES = frozenset(("alpha_fairness", "residual_discrete", "residual_continuous"))
+    _ALLOCATOR_STAGE_MODES = frozenset(
+        (
+            "alpha_fairness",
+            "residual_discrete",
+            "residual_continuous",
+            "target_rate_discrete",
+            "target_rate_continuous",
+        )
+    )
     _RESIDUAL_MODES = frozenset(("residual_discrete", "residual_continuous"))
+    _TARGET_RATE_MODES = frozenset(("target_rate_discrete", "target_rate_continuous"))
     _ALLOCATOR_MODE_CODE = {
         None: 0.0,
         "alpha_fairness": 1.0,
         "residual_discrete": 2.0,
         "residual_continuous": 3.0,
+        "target_rate_discrete": 4.0,
+        "target_rate_continuous": 5.0,
     }
 
     def __init__(self, args, variant_spec: VariantSpec, **kwargs):
@@ -28,7 +39,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.time_allocation_mode = getattr(args, "time_allocation_mode", None)
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES
         self.use_residual_allocator = self.time_allocation_mode in self._RESIDUAL_MODES
+        self.use_target_rate_allocator = self.time_allocation_mode in self._TARGET_RATE_MODES
         self.use_continuous_residual_allocator = self.time_allocation_mode == "residual_continuous"
+        self.use_continuous_target_rate_allocator = self.time_allocation_mode == "target_rate_continuous"
         self.n_allocator_agents = 1 if self.use_allocator_stage else 0
         self.n_qp_agents = self.n_uavs
         self.alloc_agent_idx = self.n_uavs if self.use_allocator_stage else None
@@ -61,6 +74,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.residual_bins = max(2, int(getattr(args, "residual_bins", 7)))
         self.residual_mix = float(np.clip(getattr(args, "residual_mix", 0.35), 0.0, 1.0))
         self.allocator_softmax_temp = max(float(getattr(args, "allocator_softmax_temp", 1.0)), self.eps)
+        self.target_rate_bins = max(2, int(getattr(args, "target_rate_bins", 5)))
         self._equal_share = compute_share_equal(self.n_uavs)
         self.stats_alpha_sum = 0.0
         self.stats_alpha_count = 0
@@ -69,11 +83,17 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_allocator_share_l1_sum = 0.0
         self.stats_allocator_top1_share_sum = 0.0
         self.stats_allocator_share_count = 0
+        self.stats_allocator_target_rate_sum = 0.0
+        self.stats_allocator_target_utilization_sum = 0.0
+        self.stats_allocator_target_gap_sum = 0.0
+        self.stats_allocator_target_count = 0
+
+        alloc_obs_dim = (7 if self.use_target_rate_allocator else 5) * self.n_uavs
 
         alloc_obs_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(5 * self.n_uavs,),
+            shape=(alloc_obs_dim,),
             dtype=np.float32,
         )
         if self.use_residual_allocator:
@@ -86,6 +106,16 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 )
             else:
                 alloc_action_space = spaces.MultiDiscrete([self.residual_bins] * self.n_uavs)
+        elif self.use_target_rate_allocator:
+            if self.use_continuous_target_rate_allocator:
+                alloc_action_space = spaces.Box(
+                    low=0.0,
+                    high=1.0,
+                    shape=(self.n_uavs,),
+                    dtype=np.float32,
+                )
+            else:
+                alloc_action_space = spaces.MultiDiscrete([self.target_rate_bins] * self.n_uavs)
         else:
             alloc_action_space = spaces.MultiDiscrete([self.alpha_bins])
 
@@ -107,6 +137,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.selected_link_real = np.zeros(self.n_uavs, dtype=np.float64)
         self.stats_link_action_counts = np.zeros(self.n_link_candidates + 1, dtype=np.int64)
         self.stats_link_greedy_match = 0
+        self._allocator_r_safe = np.zeros(self.n_uavs, dtype=np.float64)
+        self._allocator_r_next = np.zeros(self.n_uavs, dtype=np.float64)
 
         self._await_link_stage = False
         self._await_alloc_stage = False
@@ -160,6 +192,126 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             tau_policy = (exp_logits / denom).astype(np.float64)
         return ((1.0 - self.residual_mix) * self._equal_share + self.residual_mix * tau_policy).astype(np.float64)
 
+    def _target_rate_unit_from_allocator_action(self, allocator_action):
+        action = np.asarray(allocator_action)
+        if self.use_continuous_target_rate_allocator:
+            flat = np.asarray(action, dtype=np.float32).reshape(-1)
+            if flat.size == 0:
+                flat = np.zeros(self.n_uavs, dtype=np.float32)
+            if flat.size != self.n_uavs:
+                raise RuntimeError(
+                    f"Expected {self.n_uavs} target-rate action values, got shape {action.shape}."
+                )
+            return np.clip(flat, 0.0, 1.0).astype(np.float64)
+
+        flat = np.asarray(action, dtype=np.int64).reshape(-1)
+        if flat.size == 0:
+            flat = np.zeros(self.n_uavs, dtype=np.int64)
+        if flat.size != self.n_uavs:
+            raise RuntimeError(
+                f"Expected {self.n_uavs} target-rate action bins, got shape {action.shape}."
+            )
+        if self.target_rate_bins <= 1:
+            return np.zeros(self.n_uavs, dtype=np.float64)
+        return np.clip(flat, 0, self.target_rate_bins - 1).astype(np.float64) / float(self.target_rate_bins - 1)
+
+    def _required_bitrate_single_qp(self, qp):
+        qp_clipped = int(np.clip(qp, self.qp_min, self.qp_max))
+        return float(self._tile_br_table[qp_clipped - self.qp_min]) * float(self.n_all_tiles)
+
+    def _required_bitrate_tile_split(self, uav_index, qp_in, qp_out, width_horizon, width_v_north, width_v_south):
+        qp_in = int(np.clip(qp_in, self.qp_min, self.qp_max))
+        qp_out = int(np.clip(qp_out, self.qp_min, self.qp_max))
+        self._update_in_center_from_heading(int(uav_index))
+        in_mask, _ = self.get_in_out_masks(
+            int(width_horizon),
+            int(width_v_north),
+            int(width_v_south),
+            wrap_horizontal=True,
+        )
+        n_tiles_in = int(in_mask.sum())
+        n_tiles_out = self.n_all_tiles - n_tiles_in
+        br_tile_in_bps = float(self._tile_br_table[qp_in - self.qp_min])
+        br_tile_out_bps = float(self._tile_br_table[qp_out - self.qp_min])
+        return br_tile_in_bps * float(n_tiles_in) + br_tile_out_bps * float(n_tiles_out)
+
+    def _compute_target_rate_demand_features(self):
+        r_safe = np.zeros(self.n_uavs, dtype=np.float64)
+        r_next = np.zeros(self.n_uavs, dtype=np.float64)
+        use_reference = (self.steps <= 0)
+
+        if self.encoding_mode == "single_qp":
+            for uav_idx in range(self.n_uavs):
+                stalled_prev = bool(self.prev_stall_flag_obs[uav_idx] > 0.5)
+                qp_anchor = self.reference_qp if (use_reference or stalled_prev) else int(self.qp[uav_idx])
+                qp_anchor = int(np.clip(qp_anchor, self.qp_min, self.qp_max))
+                qp_next = max(self.qp_min, qp_anchor - 1)
+                r_safe[uav_idx] = self._required_bitrate_single_qp(qp_anchor)
+                r_next[uav_idx] = self._required_bitrate_single_qp(qp_next)
+        else:
+            for uav_idx in range(self.n_uavs):
+                stalled_prev = bool(self.prev_stall_flag_obs[uav_idx] > 0.5)
+                if use_reference or stalled_prev:
+                    qp_in_anchor = self.reference_qp
+                    qp_out_anchor = self.reference_qp
+                else:
+                    qp_in_anchor = int(self.qp_in[uav_idx])
+                    qp_out_anchor = int(self.qp_out[uav_idx])
+
+                qp_in_next = max(self.qp_min, int(qp_in_anchor) - 1)
+                qp_out_next = max(self.qp_min, int(qp_out_anchor) - 1)
+                width_horizon = int(self.width_horizon[uav_idx])
+                width_v_north = int(self.width_vertical_north[uav_idx])
+                width_v_south = int(self.width_vertical_south[uav_idx])
+
+                r_safe[uav_idx] = self._required_bitrate_tile_split(
+                    uav_idx,
+                    qp_in_anchor,
+                    qp_out_anchor,
+                    width_horizon,
+                    width_v_north,
+                    width_v_south,
+                )
+                r_next[uav_idx] = self._required_bitrate_tile_split(
+                    uav_idx,
+                    qp_in_next,
+                    qp_out_next,
+                    width_horizon,
+                    width_v_north,
+                    width_v_south,
+                )
+
+        self._allocator_r_safe[:] = r_safe
+        self._allocator_r_next[:] = r_next
+        return r_safe, r_next
+
+    def _solve_target_rate_share(self, target_rate):
+        target_rate = np.maximum(np.asarray(target_rate, dtype=np.float64), 0.0)
+        safe_link_pred = np.maximum(self.selected_link_pred.astype(np.float64), float(self.eps))
+        tau_req = target_rate / safe_link_pred
+        tau_req = np.maximum(tau_req, 0.0)
+        tau_req_sum = float(np.sum(tau_req))
+
+        if (not np.isfinite(tau_req_sum)) or tau_req_sum <= float(self.eps):
+            return self._equal_share.copy(), tau_req, 0.0
+        if tau_req_sum >= 1.0:
+            tau = tau_req / tau_req_sum
+        else:
+            tau = tau_req + (1.0 - tau_req_sum) * self._equal_share
+        tau = np.maximum(np.asarray(tau, dtype=np.float64), 0.0)
+        tau_sum = float(np.sum(tau))
+        if (not np.isfinite(tau_sum)) or tau_sum <= float(self.eps):
+            return self._equal_share.copy(), tau_req, tau_req_sum
+        return tau / tau_sum, tau_req, tau_req_sum
+
+    def _compute_target_rate_share(self, allocator_action):
+        r_safe, r_next = self._compute_target_rate_demand_features()
+        unit_action = self._target_rate_unit_from_allocator_action(allocator_action)
+        gap = np.maximum(r_next - r_safe, 0.0)
+        target_rate = r_safe + unit_action * gap
+        share, tau_req, tau_req_sum = self._solve_target_rate_share(target_rate)
+        return share, target_rate, tau_req, tau_req_sum, gap
+
     def _record_allocator_share_stats(self, share):
         share = np.asarray(share, dtype=np.float64)
         if share.size != self.n_uavs:
@@ -168,6 +320,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_allocator_share_l1_sum += float(np.sum(np.abs(share - self._equal_share)))
         self.stats_allocator_top1_share_sum += float(np.max(share))
         self.stats_allocator_share_count += 1
+
+    def _record_target_rate_stats(self, target_rate, tau_req_sum, gap):
+        self.stats_allocator_target_rate_sum += float(np.mean(np.asarray(target_rate, dtype=np.float64)))
+        self.stats_allocator_target_utilization_sum += float(tau_req_sum)
+        self.stats_allocator_target_gap_sum += float(np.mean(np.maximum(np.asarray(gap, dtype=np.float64), 0.0)))
+        self.stats_allocator_target_count += 1
 
     def _normalize_link_actions(self, link_actions):
         arr = np.asarray(link_actions)
@@ -228,9 +386,15 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_allocator_share_l1_sum = 0.0
         self.stats_allocator_top1_share_sum = 0.0
         self.stats_allocator_share_count = 0
+        self.stats_allocator_target_rate_sum = 0.0
+        self.stats_allocator_target_utilization_sum = 0.0
+        self.stats_allocator_target_gap_sum = 0.0
+        self.stats_allocator_target_count = 0
         self._set_allocation_share(self._equal_share.copy())
         self.total_transmission_rate_obs.fill(0.0)
         self.total_transmission_rate.fill(0.0)
+        self._allocator_r_safe.fill(0.0)
+        self._allocator_r_next.fill(0.0)
         self._await_link_stage = True
         self._await_alloc_stage = False
         self._await_qp_stage = False
@@ -335,6 +499,14 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             self.prev_quality_log_obs,
             self.prev_stall_flag_obs,
         ]
+        if self.use_target_rate_allocator:
+            r_safe, r_next = self._compute_target_rate_demand_features()
+            components.extend(
+                [
+                    r_safe / self.scale_transmission_rate,
+                    r_next / self.scale_transmission_rate,
+                ]
+            )
         return np.concatenate([np.asarray(x, dtype=np.float32).reshape(-1) for x in components], axis=0)
 
     def reset_link(self):
@@ -388,6 +560,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
 
         if self.use_residual_allocator:
             share = self._compute_residual_share(allocator_action)
+        elif self.use_target_rate_allocator:
+            share, target_rate, _tau_req, tau_req_sum, gap = self._compute_target_rate_share(allocator_action)
+            self._record_target_rate_stats(target_rate, tau_req_sum, gap)
         else:
             self.alpha_fairness_current = self._alpha_from_allocator_action(allocator_action)
             self.stats_alpha_sum += float(self.alpha_fairness_current)
@@ -488,6 +663,16 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             stats["allocator_top1_share"] = (
                 self.stats_allocator_top1_share_sum / float(max(self.stats_allocator_share_count, 1))
             )
+            if self.use_target_rate_allocator:
+                stats["allocator_target_rate_mean"] = (
+                    self.stats_allocator_target_rate_sum / float(max(self.stats_allocator_target_count, 1))
+                )
+                stats["allocator_target_utilization"] = (
+                    self.stats_allocator_target_utilization_sum / float(max(self.stats_allocator_target_count, 1))
+                )
+                stats["allocator_target_gap_mean"] = (
+                    self.stats_allocator_target_gap_sum / float(max(self.stats_allocator_target_count, 1))
+                )
         return stats
 
 

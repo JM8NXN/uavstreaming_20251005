@@ -25,6 +25,8 @@ class UAVRunnerHierSeq(Runner):
             "alpha_fairness",
             "residual_discrete",
             "residual_continuous",
+            "target_rate_discrete",
+            "target_rate_continuous",
         )
         self.link_agent_ids = list(range(self.n_uavs))
         self.alloc_agent_id = self.n_uavs if self.use_allocator_stage else None

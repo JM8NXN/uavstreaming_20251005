@@ -44,7 +44,12 @@ class UAVStreamCoreEnv(gym.Env):
                 # Alpha-fairness is handled by the allocator in seq envs.
                 share_mode = "equal"
                 fixed_alpha = None
-            elif time_allocation_mode in ("residual_discrete", "residual_continuous"):
+            elif time_allocation_mode in (
+                "residual_discrete",
+                "residual_continuous",
+                "target_rate_discrete",
+                "target_rate_continuous",
+            ):
                 share_mode = "equal"
                 fixed_alpha = None
             else:

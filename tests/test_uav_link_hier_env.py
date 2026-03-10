@@ -34,6 +34,7 @@ def _make_args(
     residual_bins=7,
     residual_mix=0.35,
     allocator_softmax_temp=1.0,
+    target_rate_bins=5,
 ):
     return Namespace(
         time_allocation_mode=time_allocation_mode,
@@ -65,6 +66,7 @@ def _make_args(
         residual_bins=residual_bins,
         residual_mix=residual_mix,
         allocator_softmax_temp=allocator_softmax_temp,
+        target_rate_bins=target_rate_bins,
     )
 
 
@@ -241,3 +243,145 @@ def test_residual_allocator_neutral_action_recovers_equal_share():
     env_cont = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="residual_continuous"))
     tau_cont = env_cont._compute_residual_share(np.full(env_cont.n_uavs, 0.5, dtype=np.float32))
     assert np.allclose(tau_cont, np.full(env_cont.n_uavs, 1.0 / env_cont.n_uavs))
+
+
+@pytest.mark.parametrize(
+    "time_allocation_mode,allocator_action",
+    [
+        ("target_rate_discrete", lambda env: np.zeros(env.n_uavs, dtype=np.int64)),
+        ("target_rate_continuous", lambda env: np.zeros(env.n_uavs, dtype=np.float32)),
+    ],
+)
+@pytest.mark.parametrize(
+    "env_cls,tile_split_mode,qp_actions",
+    [
+        (UAVStreamLinkHierEnv, "split", lambda n: [[0, 0, 0, 0, 0] for _ in range(n)]),
+        (UAVStreamLinkHierSingleQPEnv, "no_split", lambda n: [[0] for _ in range(n)]),
+    ],
+)
+def test_target_rate_allocator_stage_shapes_and_stats(time_allocation_mode, allocator_action, env_cls, tile_split_mode, qp_actions):
+    env = env_cls(_make_args(tile_split_mode=tile_split_mode, time_allocation_mode=time_allocation_mode))
+    _ = env.reset_link()
+    alloc_obs = env.step_link([[0] for _ in range(env.n_uavs)])
+
+    assert alloc_obs.shape == (7 * env.n_uavs,)
+
+    qp_obs = env.step_allocator(allocator_action(env))
+    assert qp_obs.shape == (env.n_uavs, env._qp_obs_dim)
+    assert np.all(env.allocation_share_last >= 0.0)
+    assert np.isclose(np.sum(env.allocation_share_last), 1.0)
+
+    _, rewards, _, info = env.step_qp(qp_actions(env.n_uavs))
+    assert rewards.shape == (env.n_agents, 1)
+
+    for key in (
+        "allocator_mode",
+        "allocator_share_entropy",
+        "allocator_l1_from_equal",
+        "allocator_top1_share",
+        "allocator_target_rate_mean",
+        "allocator_target_utilization",
+        "allocator_target_gap_mean",
+    ):
+        assert key in info["stats"]
+
+
+def test_target_rate_single_qp_first_step_uses_reference_qp_anchor():
+    env = UAVStreamLinkHierSingleQPEnv(_make_args(tile_split_mode="no_split", time_allocation_mode="target_rate_continuous"))
+    _ = env.reset_link()
+    _ = env.step_link([[0] for _ in range(env.n_uavs)])
+
+    r_safe, r_next = env._compute_target_rate_demand_features()
+
+    expected_safe = env._required_bitrate_single_qp(env.reference_qp)
+    expected_next = env._required_bitrate_single_qp(max(env.qp_min, env.reference_qp - 1))
+    assert np.allclose(r_safe, expected_safe)
+    assert np.allclose(r_next, expected_next)
+    assert np.all(r_next >= r_safe)
+
+
+def test_target_rate_successful_previous_single_qp_uses_previous_qp_anchor():
+    env = UAVStreamLinkHierSingleQPEnv(_make_args(tile_split_mode="no_split", time_allocation_mode="target_rate_discrete"))
+    _ = env.reset_link()
+    _ = env.step_link([[0] for _ in range(env.n_uavs)])
+    env.steps = 1
+    env.prev_stall_flag_obs[:] = 0.0
+    env.qp[:] = env.qp_min + 3
+
+    r_safe, r_next = env._compute_target_rate_demand_features()
+
+    expected_safe = env._required_bitrate_single_qp(env.qp_min + 3)
+    expected_next = env._required_bitrate_single_qp(env.qp_min + 2)
+    assert np.allclose(r_safe, expected_safe)
+    assert np.allclose(r_next, expected_next)
+    assert np.all(r_next >= r_safe)
+
+
+def test_target_rate_successful_previous_tile_split_uses_previous_action_anchor():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="target_rate_continuous"))
+    _ = env.reset_link()
+    _ = env.step_link([[0] for _ in range(env.n_uavs)])
+    env.steps = 1
+    env.prev_stall_flag_obs[:] = 0.0
+    env.qp_in[:] = env.qp_min + 4
+    env.qp_out[:] = env.qp_min + 6
+    env.width_horizon[:] = 2
+    env.width_vertical_north[:] = 1
+    env.width_vertical_south[:] = 2
+
+    r_safe, r_next = env._compute_target_rate_demand_features()
+
+    expected_safe = env._required_bitrate_tile_split(0, env.qp_min + 4, env.qp_min + 6, 2, 1, 2)
+    expected_next = env._required_bitrate_tile_split(0, env.qp_min + 3, env.qp_min + 5, 2, 1, 2)
+    assert np.isclose(r_safe[0], expected_safe)
+    assert np.isclose(r_next[0], expected_next)
+    assert np.all(r_next >= r_safe)
+
+
+def test_target_rate_solver_fills_leftover_equally():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="target_rate_continuous"))
+    env.selected_link_pred[:] = np.array([100.0, 100.0, 100.0, 100.0], dtype=np.float64)
+
+    share, tau_req, tau_req_sum = env._solve_target_rate_share(np.array([10.0, 20.0, 0.0, 0.0], dtype=np.float64))
+
+    assert tau_req_sum < 1.0
+    assert np.all(share >= 0.0)
+    assert np.isclose(np.sum(share), 1.0)
+    expected = np.array([0.275, 0.375, 0.175, 0.175], dtype=np.float64)
+    assert np.allclose(share, expected)
+
+
+def test_target_rate_solver_normalizes_over_demand():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="target_rate_discrete"))
+    env.selected_link_pred[:] = np.array([100.0, 50.0, 25.0, 25.0], dtype=np.float64)
+    target = np.array([100.0, 100.0, 25.0, 25.0], dtype=np.float64)
+
+    share, tau_req, tau_req_sum = env._solve_target_rate_share(target)
+
+    assert tau_req_sum > 1.0
+    assert np.allclose(share, tau_req / tau_req_sum)
+    assert np.isclose(np.sum(share), 1.0)
+
+
+def test_target_rate_lowest_discrete_bin_matches_continuous_zero():
+    env_disc = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="target_rate_discrete"))
+    env_cont = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="target_rate_continuous"))
+
+    env_disc.seed(19)
+    _ = env_disc.reset_link()
+    _ = env_disc.step_link([[0] for _ in range(env_disc.n_uavs)])
+    env_cont.seed(19)
+    _ = env_cont.reset_link()
+    _ = env_cont.step_link([[0] for _ in range(env_cont.n_uavs)])
+
+    share_disc, target_disc, _, tau_req_sum_disc, gap_disc = env_disc._compute_target_rate_share(
+        np.zeros(env_disc.n_uavs, dtype=np.int64)
+    )
+    share_cont, target_cont, _, tau_req_sum_cont, gap_cont = env_cont._compute_target_rate_share(
+        np.zeros(env_cont.n_uavs, dtype=np.float32)
+    )
+
+    assert np.allclose(target_disc, target_cont)
+    assert np.allclose(gap_disc, gap_cont)
+    assert np.isclose(tau_req_sum_disc, tau_req_sum_cont)
+    assert np.allclose(share_disc, share_cont)

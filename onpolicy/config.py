@@ -445,7 +445,16 @@ def get_config():
     parser.add_argument("--uav_speed_mps", type=float, default=5.0,
         help="UAV displacement per step.")
     parser.add_argument("--time_allocation_mode", type=str, default=None,
-        choices=["equal", "maxmin", "alpha_fixed", "alpha_fairness", "residual_discrete", "residual_continuous"],
+        choices=[
+            "equal",
+            "maxmin",
+            "alpha_fixed",
+            "alpha_fairness",
+            "residual_discrete",
+            "residual_continuous",
+            "target_rate_discrete",
+            "target_rate_continuous",
+        ],
         help="Time allocation policy mode for UAV env.")
     parser.add_argument("--fixed_alpha", type=_parse_fixed_alpha, default=1.0,
         help="Fixed alpha used by deterministic alpha-fair scheduling; use 1.0 for equal share or -1 for max-min.")
@@ -472,6 +481,8 @@ def get_config():
         help="Mixture weight between equal share and the residual allocator policy share.")
     parser.add_argument("--allocator_softmax_temp", type=float, default=1.0,
         help="Softmax temperature used when converting residual allocator logits into shares.")
+    parser.add_argument("--target_rate_bins", type=int, default=5,
+        help="Number of discrete bins per UAV for the target-rate allocator.")
     
     
     return parser
