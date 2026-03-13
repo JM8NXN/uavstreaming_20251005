@@ -9,6 +9,14 @@ from .scheduler import apply_schedule, validate_alpha_fairness_alpha
 from .variant_spec import ALLOCATION_SHARE_ATTR, VariantSpec, normalize_share_attr
 
 
+def _require_namespace_attrs(args, names, owner):
+    missing = [name for name in names if not hasattr(args, name)]
+    if missing:
+        missing_csv = ", ".join(missing)
+        raise AttributeError(
+            f"{owner} requires the following args attributes to be set explicitly: {missing_csv}."
+        )
+
 
 class UAVStreamCoreEnv(gym.Env):
     def __init__(
@@ -21,6 +29,34 @@ class UAVStreamCoreEnv(gym.Env):
         Initialize the UAV Streaming Environment.
         """
         self.variant_spec = variant_spec
+        _require_namespace_attrs(
+            args,
+            (
+                "time_allocation_mode",
+                "relay_mode",
+                "tile_split_mode",
+                "link_selection_mode",
+                "num_agents",
+                "episode_length",
+                "movement_mode",
+                "area_side",
+                "carrier_frequency",
+                "total_bandwidth",
+                "uav_tx_power_mw",
+                "scenario_name",
+                "min_rate_margin",
+                "weight_temp_jit",
+                "weight_space_jit",
+                "stall_penalty",
+                "qp_penalty",
+                "uav_speed_mps",
+                "theta_H_deg",
+                "phi_S_deg",
+                "phi_N_deg",
+                "link_candidate_count",
+            ),
+            owner=self.__class__.__name__,
+        )
 
         share_mode = variant_spec.share_mode
         fixed_alpha = 1.0 if share_mode == "equal" else -1.0 if share_mode == "maxmin" else None
@@ -29,7 +65,7 @@ class UAVStreamCoreEnv(gym.Env):
         encoding_mode = variant_spec.encoding_mode
 
         # Runtime override from CLI parameters.
-        time_allocation_mode = getattr(args, "time_allocation_mode", None)
+        time_allocation_mode = args.time_allocation_mode
         if time_allocation_mode is not None:
             if time_allocation_mode == "equal":
                 share_mode = "alpha_fixed"
@@ -39,7 +75,7 @@ class UAVStreamCoreEnv(gym.Env):
                 fixed_alpha = -1.0
             elif time_allocation_mode == "alpha_fixed":
                 share_mode = "alpha_fixed"
-                fixed_alpha = validate_alpha_fairness_alpha(getattr(args, "fixed_alpha", 1.0))
+                fixed_alpha = validate_alpha_fairness_alpha(args.fixed_alpha)
             elif time_allocation_mode == "alpha_fairness":
                 # Alpha-fairness is handled by the allocator in seq envs.
                 share_mode = "equal"
@@ -59,7 +95,7 @@ class UAVStreamCoreEnv(gym.Env):
             share_mode = "alpha_fixed"
             fixed_alpha = validate_alpha_fairness_alpha(fixed_alpha)
 
-        relay_mode = getattr(args, "relay_mode", None)
+        relay_mode = args.relay_mode
         if relay_mode is not None:
             if relay_mode == "on":
                 relay_enabled = True
@@ -68,7 +104,7 @@ class UAVStreamCoreEnv(gym.Env):
             else:
                 raise ValueError(f"Unsupported relay_mode: {relay_mode}")
 
-        tile_split_mode = getattr(args, "tile_split_mode", None)
+        tile_split_mode = args.tile_split_mode
         if tile_split_mode is not None:
             if tile_split_mode == "split":
                 encoding_mode = "tile_split"
@@ -88,7 +124,7 @@ class UAVStreamCoreEnv(gym.Env):
         self.encoding_mode = encoding_mode
         self.obs_mode = obs_mode
         self.share_attr = normalize_share_attr(share_attr, warn=True)
-        self.link_selection_mode = getattr(args, "link_selection_mode", "greedy_best")
+        self.link_selection_mode = args.link_selection_mode
         self.debug = False
         self.eps = 1e-12
         self._deprecation_warnings_issued = set()
@@ -97,6 +133,11 @@ class UAVStreamCoreEnv(gym.Env):
         self.episode_limit = args.episode_length
         self.movement_mode = args.movement_mode
         self.delta_t = 1.0
+        self.resource_model = getattr(args, "resource_model", "ofdma_share_relaxed")
+        if self.resource_model != "ofdma_share_relaxed":
+            raise ValueError(
+                f"Unsupported resource_model for UAV env: {self.resource_model}."
+            )
         self.area_length = args.area_side
         self.area_width = args.area_side
         self.z_UAV_low = 90.0
@@ -109,7 +150,10 @@ class UAVStreamCoreEnv(gym.Env):
         self.fov_n_tiles = 10
         self.all_fov_tiles = self.fov_n_tiles * self.fov_m_tiles
 
-        # サブキャリア
+        # Resource abstraction:
+        # - OFDMA-based system model
+        # - continuous share relaxation over the total bandwidth
+        # - no explicit RB-level scheduling or frequency selectivity
         self.n_agent_subcarriers = 1
         self.n_subcarriers = self.n_agent_subcarriers * self.n_uavs  # サブキャリアの数
 
@@ -218,10 +262,10 @@ class UAVStreamCoreEnv(gym.Env):
         self.stats_fov_in_ratio_sum = 0.0  # sum of (#(FoV ∩ in) / #FoV)
         self.stats_fov_in_ratio_cnt = 0    # number of measured steps (usually non-stall steps)
 
-        self.theta_H = np.deg2rad(float(getattr(args, "theta_H_deg", 100.0)))  # [rad]
-        phi_S_mag = float(getattr(args, "phi_S_deg", 70.0))
+        self.theta_H = np.deg2rad(float(args.theta_H_deg))  # [rad]
+        phi_S_mag = float(args.phi_S_deg)
         self.phi_S = -np.deg2rad(abs(phi_S_mag))  # south is negative, φS ∈ [-π/2, 0]
-        self.phi_N =  np.deg2rad(float(getattr(args, "phi_N_deg", 10.0)))      # north is positive
+        self.phi_N =  np.deg2rad(float(args.phi_N_deg))      # north is positive
 
         # Mixture probability in Eq.(6): P(vertical follows heading exactly)
         self.p_phi = 0.2
@@ -309,6 +353,8 @@ class UAVStreamCoreEnv(gym.Env):
         self.total_transmission_rate        = np.zeros(self.n_uavs, dtype=np.float64)
         self.total_transmission_rate_obs   = np.zeros(self.n_uavs, dtype=np.float64)
 
+        # Effective achieved rates [bit/s] after applying the OFDMA-based
+        # bandwidth-time resource share to each selected link.
         self._link_capacity_last = np.zeros(self.n_uavs, dtype=np.float64)
         default_share = np.full(self.n_uavs, 1.0 / float(max(self.n_uavs, 1)), dtype=np.float64)
         self._set_allocation_share(default_share)
@@ -321,7 +367,7 @@ class UAVStreamCoreEnv(gym.Env):
         self.agent_relay_flag   = np.zeros(self.n_uavs, dtype=bool)
         self.relay_actions      = np.zeros(self.n_uavs, dtype=int)
         self.relay_uav          = np.zeros(self.n_uavs, dtype=int)
-        self.n_link_candidates = int(getattr(args, "link_candidate_count", 2))
+        self.n_link_candidates = int(args.link_candidate_count)
         if self.n_link_candidates < 1:
             raise ValueError(f"link_candidate_count must be >= 1, got {self.n_link_candidates}.")
         self.relay_candidates = np.tile(
@@ -356,6 +402,8 @@ class UAVStreamCoreEnv(gym.Env):
 
     def _set_allocation_share(self, share):
         share_arr = np.asarray(share, dtype=np.float64).copy()
+        # Share over the orthogonal bandwidth-time resource area. It is not
+        # tied to a pure TDMA or pure FDMA interpretation.
         self.allocation_share_last = share_arr
         # Backward-compatible aliases
         self.tdma_share_last = self.allocation_share_last

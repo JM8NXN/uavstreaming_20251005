@@ -3,7 +3,7 @@
 
 set -eu
 
-env="uavstream102"
+env="uavstream103"
 scenarios="chicago"
 movement_mode="ts"
 algo="rmappo"
@@ -13,7 +13,7 @@ tile_split_mode="split"
 link_selection_mode="rl_top2"
 link_candidate_count="${LINK_CANDIDATE_COUNT:-2}"
 exp="rl-link-top${link_candidate_count}-split-residual-continuous-obs-added1"
-seed_max=5
+seed_max=3
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
 
@@ -23,7 +23,8 @@ echo "---------------------------------------------"
 for scenario in ${scenarios}; do
     for move in ${movement_mode}; do
         echo "=== scenario=${scenario}, algo=${algo}, exp=${exp}, seeds=1..${seed_max} ==="
-        for seed in $(seq 1 "${seed_max}"); do
+        # for seed in $(seq 1 "${seed_max}"); do
+        for seed in $(seq 4 5); do
             for temp_weight in 0.4; do
                 for sp_weight in 1.0; do
                     for stall_penalty in 15.0; do
@@ -74,7 +75,9 @@ for scenario in ${scenarios}; do
                                     --uav_speed_mps 5.0 \
                                     --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
-                                    --uav_tx_power_mw 100.0
+                                    --uav_tx_power_mw 100.0 \
+                                    --residual_mix 0.75 \
+                                    --link_candidate_count 3
                             done
                         done
                     done

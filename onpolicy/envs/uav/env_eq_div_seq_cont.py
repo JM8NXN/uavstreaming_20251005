@@ -10,12 +10,12 @@ class UAVStreamEqualDivisionSeqContEnv(UAVStreamEqualDivisionSeqEnv):
     def __init__(self, args, **kwargs):
         super().__init__(args, **kwargs)
 
-        self.alpha_min = float(getattr(args, "alpha_min", 1.0))
-        self.alpha_max = float(getattr(args, "alpha_max", 10.0))
+        self.alpha_min = float(args.alpha_min)
+        self.alpha_max = float(args.alpha_max)
         if self.alpha_max < self.alpha_min:
             self.alpha_max = self.alpha_min
 
-        if getattr(self, "encoding_mode", None) == "single_qp":
+        if self.encoding_mode == "single_qp":
             self._qp_action_bins = (int(self.n_qp_actions),)
         else:
             self._qp_action_bins = (

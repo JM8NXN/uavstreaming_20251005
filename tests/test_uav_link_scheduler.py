@@ -19,6 +19,7 @@ if "absl" not in sys.modules:
     sys.modules["absl.flags"] = flags_module
 
 from onpolicy.envs.uav.core.scheduler import (
+    apply_schedule,
     compute_link_option_summary,
     compute_share_alpha_fair,
 )
@@ -75,6 +76,40 @@ def test_compute_link_option_summary_orders_top2_candidates():
     assert relay_mode[0] == 1
     assert greedy_idx[0] == 1
     assert np.allclose(best_pred, best_real)
+
+
+def test_compute_link_option_summary_returns_rates_from_spectral_efficiency():
+    total_bandwidth = 7.5
+
+    def snr_p2u(i_uav, j_pilot, use_prev):
+        return 3.0 if i_uav == j_pilot else 5.0
+
+    def snr_u2u(i_tx, j_rx, use_prev):
+        return 9.0
+
+    _, link_option_pred, link_option_real, _, _, best_pred, best_real, _ = compute_link_option_summary(
+        n_uavs=2,
+        total_bandwidth=total_bandwidth,
+        eps=1e-12,
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
+        relay_enabled=True,
+        topk=1,
+    )
+
+    direct_rate = total_bandwidth * np.log2(1.0 + 3.0)
+    relay_rate = total_bandwidth * (
+        np.log2(1.0 + 9.0) * np.log2(1.0 + 5.0)
+    ) / (
+        np.log2(1.0 + 9.0) + np.log2(1.0 + 5.0)
+    )
+
+    assert np.allclose(link_option_pred[:, 0], direct_rate)
+    assert np.allclose(link_option_real[:, 0], direct_rate)
+    assert np.allclose(link_option_pred[:, 1], relay_rate)
+    assert np.allclose(link_option_real[:, 1], relay_rate)
+    assert np.allclose(best_pred, np.maximum(direct_rate, relay_rate))
+    assert np.allclose(best_real, np.maximum(direct_rate, relay_rate))
 
 
 def test_compute_link_option_summary_pads_when_not_enough_relays():
@@ -161,6 +196,37 @@ def test_compute_share_alpha_fair_returns_valid_distribution_for_positive_alpha(
     share = compute_share_alpha_fair(capacity, eps=1e-12, alpha=2.0)
     assert np.all(share >= 0.0)
     assert np.isclose(np.sum(share), 1.0)
+
+
+def test_apply_schedule_uses_share_times_bandwidth_times_spectral_efficiency():
+    total_bandwidth = 10.0
+    direct_snrs = np.array([3.0, 15.0], dtype=np.float64)
+
+    def snr_p2u(i_uav, j_pilot, use_prev):
+        return float(direct_snrs[j_pilot])
+
+    def snr_u2u(i_tx, j_rx, use_prev):
+        return 1.0
+
+    share, achieved_r, feasible, best_relay, relay_mode, pred = apply_schedule(
+        n_uavs=2,
+        eps=1e-12,
+        share_mode="equal",
+        relay_enabled=False,
+        total_bandwidth=total_bandwidth,
+        snr_p2u=snr_p2u,
+        snr_u2u=snr_u2u,
+    )
+
+    expected_efficiency = np.log2(1.0 + direct_snrs)
+    expected_rate = 0.5 * total_bandwidth * expected_efficiency
+
+    assert feasible is True
+    assert np.allclose(share, np.array([0.5, 0.5], dtype=np.float64))
+    assert np.allclose(pred, expected_rate)
+    assert np.allclose(achieved_r, expected_rate)
+    assert np.allclose(best_relay, np.array([0, 1], dtype=int))
+    assert np.allclose(relay_mode, np.array([0, 0], dtype=int))
 
 
 @pytest.mark.parametrize("alpha", [0.0, -2.0])

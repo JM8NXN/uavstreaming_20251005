@@ -191,6 +191,8 @@ def get_config():
     parser.add_argument("--num_env_steps", type=int, default=10e6,
                         help='Number of environment steps to train (default: 10e6)')
     parser.add_argument("--user_name", type=str, default='marl', help="[for wandb usage], to specify user's name for simply collecting training data.")
+    parser.add_argument("--wandb_name", type=str, default=None,
+                        help="Optional WandB entity/name kept for compatibility with existing experiment scripts.")
     parser.add_argument("--use_wandb", action='store_false', default=True, help="[for wandb usage], by default True, will log date to wandb server. or else will use tensorboard to log data.")
 
     # env parameters
@@ -420,6 +422,12 @@ def get_config():
     # uav streaming parameters
     parser.add_argument("--carrier_frequency", type=float, default=2.0e9,
         help="the carrier frequency.")
+    parser.add_argument("--resource_model", type=str, default="ofdma_share_relaxed",
+        choices=["ofdma_share_relaxed"],
+        help="Resource-allocation abstraction for the UAV env. "
+             "'ofdma_share_relaxed' models an OFDMA-based system via continuous orthogonal "
+             "resource shares over the total bandwidth, without RB-level scheduling or "
+             "frequency selectivity.")
     parser.add_argument("--total_bandwidth", type=float, default=20.0e6,
         help="the total bandwidth.")
     parser.add_argument("--uav_tx_power_mw", type=float, default=100.0,
@@ -444,6 +452,12 @@ def get_config():
         help="the side length of the SAR region.")
     parser.add_argument("--uav_speed_mps", type=float, default=5.0,
         help="UAV displacement per step.")
+    parser.add_argument("--theta_H_deg", type=float, default=100.0,
+        help="Horizontal FoV parameter in degrees.")
+    parser.add_argument("--phi_S_deg", type=float, default=70.0,
+        help="South-side vertical FoV parameter magnitude in degrees.")
+    parser.add_argument("--phi_N_deg", type=float, default=10.0,
+        help="North-side vertical FoV parameter in degrees.")
     parser.add_argument("--time_allocation_mode", type=str, default=None,
         choices=[
             "equal",

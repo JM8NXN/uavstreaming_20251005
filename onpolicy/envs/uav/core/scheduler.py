@@ -4,6 +4,22 @@ from typing import Callable, Optional, Tuple
 
 import numpy as np
 
+"""
+Scheduler for the UAV environment's OFDMA-based share-relaxed resource model.
+
+The model assumes:
+- orthogonal multi-user access over a total bandwidth-time resource
+- a frequency-flat effective link per UAV flow within each environment step
+- continuous resource shares instead of explicit RB/subcarrier assignment
+
+Internally, each candidate link is represented by spectral efficiency
+eta = log2(1 + SNR), and the achieved rate is computed as
+resource_share * total_bandwidth * eta.
+This keeps the implementation aligned with an OFDMA-based system
+interpretation without claiming RB-level scheduling or frequency-selective
+channel optimization.
+"""
+
 
 def validate_alpha_fairness_alpha(alpha: float) -> float:
     a = float(alpha)
@@ -60,25 +76,34 @@ def compute_share_alpha_fair(c_dec: np.ndarray, eps: float, alpha: float) -> np.
     return (w / s).astype(np.float64)
 
 
-def _compute_direct_capacity_vector(
+def _spectral_efficiency_from_snr(snr: float) -> float:
+    return math.log2(1.0 + float(snr))
+
+
+def _rate_from_spectral_efficiency(
+    spectral_efficiency: np.ndarray | float,
+    total_bandwidth: float,
+) -> np.ndarray:
+    return float(total_bandwidth) * np.asarray(spectral_efficiency, dtype=np.float64)
+
+
+def _compute_direct_spectral_efficiency_vector(
     *,
     n_uavs: int,
-    total_bandwidth: float,
     snr_p2u: Callable[[int, int, bool], float],
     use_prev: bool,
 ) -> np.ndarray:
     u = int(n_uavs)
-    direct = np.zeros(u, dtype=np.float64)
+    direct_eta = np.zeros(u, dtype=np.float64)
     for j in range(u):
         snr_dir = snr_p2u(i_uav=j, j_pilot=j, use_prev=use_prev)
-        direct[j] = float(total_bandwidth) * math.log2(1.0 + snr_dir)
-    return direct
+        direct_eta[j] = _spectral_efficiency_from_snr(snr_dir)
+    return direct_eta
 
 
-def _compute_relay_capacity_matrix(
+def _compute_relay_spectral_efficiency_matrix(
     *,
     n_uavs: int,
-    total_bandwidth: float,
     eps: float,
     snr_p2u: Callable[[int, int, bool], float],
     snr_u2u: Callable[[int, int, bool], float],
@@ -86,10 +111,10 @@ def _compute_relay_capacity_matrix(
     use_prev: bool,
 ) -> np.ndarray:
     u = int(n_uavs)
-    relay_cap = np.full((u, u), -np.inf, dtype=np.float64)
+    relay_eta = np.full((u, u), -np.inf, dtype=np.float64)
 
     if not relay_enabled:
-        return relay_cap
+        return relay_eta
 
     for j in range(u):
         for i in range(u):
@@ -98,11 +123,11 @@ def _compute_relay_capacity_matrix(
             snr_u2u_val = snr_u2u(i_tx=j, j_rx=i, use_prev=use_prev)
             snr_p2u_val = snr_p2u(i_uav=i, j_pilot=j, use_prev=use_prev)
 
-            r1 = float(total_bandwidth) * math.log2(1.0 + snr_u2u_val)
-            r2 = float(total_bandwidth) * math.log2(1.0 + snr_p2u_val)
-            relay_cap[j, i] = (r1 * r2) / max(r1 + r2, float(eps))
+            eta_u2u = _spectral_efficiency_from_snr(snr_u2u_val)
+            eta_p2u = _spectral_efficiency_from_snr(snr_p2u_val)
+            relay_eta[j, i] = (eta_u2u * eta_p2u) / max(eta_u2u + eta_p2u, float(eps))
 
-    return relay_cap
+    return relay_eta
 
 
 def compute_link_option_summary(
@@ -127,48 +152,49 @@ def compute_link_option_summary(
     u = int(n_uavs)
     k = max(1, int(topk))
 
-    direct_pred = _compute_direct_capacity_vector(
+    direct_pred_eta = _compute_direct_spectral_efficiency_vector(
         n_uavs=u,
-        total_bandwidth=total_bandwidth,
         snr_p2u=snr_p2u,
         use_prev=True,
     )
-    direct_real = _compute_direct_capacity_vector(
+    direct_real_eta = _compute_direct_spectral_efficiency_vector(
         n_uavs=u,
-        total_bandwidth=total_bandwidth,
         snr_p2u=snr_p2u,
         use_prev=False,
     )
-    relay_pred = _compute_relay_capacity_matrix(
+    relay_pred_eta = _compute_relay_spectral_efficiency_matrix(
         n_uavs=u,
-        total_bandwidth=total_bandwidth,
         eps=eps,
         snr_p2u=snr_p2u,
         snr_u2u=snr_u2u,
         relay_enabled=relay_enabled,
         use_prev=True,
     )
-    relay_real = _compute_relay_capacity_matrix(
+    relay_real_eta = _compute_relay_spectral_efficiency_matrix(
         n_uavs=u,
-        total_bandwidth=total_bandwidth,
         eps=eps,
         snr_p2u=snr_p2u,
         snr_u2u=snr_u2u,
         relay_enabled=relay_enabled,
         use_prev=False,
     )
+    direct_pred_rate = _rate_from_spectral_efficiency(direct_pred_eta, total_bandwidth)
+    direct_real_rate = _rate_from_spectral_efficiency(direct_real_eta, total_bandwidth)
+    relay_pred_rate = _rate_from_spectral_efficiency(relay_pred_eta, total_bandwidth)
+    relay_real_rate = _rate_from_spectral_efficiency(relay_real_eta, total_bandwidth)
 
     relay_candidates = np.zeros((u, k), dtype=int)
     link_option_pred = np.zeros((u, k + 1), dtype=np.float64)
     link_option_real = np.zeros((u, k + 1), dtype=np.float64)
     best_relay = np.arange(u, dtype=int)
     relay_mode = np.zeros(u, dtype=int)
-    best_pred = direct_pred.copy()
-    best_real = direct_real.copy()
+    best_pred = direct_pred_rate.copy()
+    best_real = direct_real_rate.copy()
     greedy_link_idx = np.zeros(u, dtype=int)
+    scheduling_metric = direct_pred_eta.copy()
 
     for j in range(u):
-        row = relay_pred[j].copy()
+        row = relay_pred_eta[j].copy()
         row[j] = -np.inf
         ranked = [
             int(idx)
@@ -181,37 +207,38 @@ def compute_link_option_summary(
             top_relays.extend([j] * (k - len(top_relays)))
 
         relay_candidates[j] = np.asarray(top_relays, dtype=int)
-        link_option_pred[j, 0] = direct_pred[j]
-        link_option_real[j, 0] = direct_real[j]
+        link_option_pred[j, 0] = direct_pred_rate[j]
+        link_option_real[j, 0] = direct_real_rate[j]
 
         for cand_slot, relay_idx in enumerate(top_relays, start=1):
             if relay_idx == j:
-                link_option_pred[j, cand_slot] = direct_pred[j]
-                link_option_real[j, cand_slot] = direct_real[j]
+                link_option_pred[j, cand_slot] = direct_pred_rate[j]
+                link_option_real[j, cand_slot] = direct_real_rate[j]
             else:
-                link_option_pred[j, cand_slot] = relay_pred[j, relay_idx]
-                link_option_real[j, cand_slot] = relay_real[j, relay_idx]
+                link_option_pred[j, cand_slot] = relay_pred_rate[j, relay_idx]
+                link_option_real[j, cand_slot] = relay_real_rate[j, relay_idx]
 
         if ranked:
             relay_best = int(ranked[0])
-            relay_best_pred = float(relay_pred[j, relay_best])
-            if relay_best_pred > float(direct_pred[j]):
+            relay_best_pred_eta = float(relay_pred_eta[j, relay_best])
+            if relay_best_pred_eta > float(direct_pred_eta[j]):
                 best_relay[j] = relay_best
                 relay_mode[j] = 1
-                best_pred[j] = relay_best_pred
-                best_real[j] = float(relay_real[j, relay_best])
+                scheduling_metric[j] = relay_best_pred_eta
+                best_pred[j] = float(relay_pred_rate[j, relay_best])
+                best_real[j] = float(relay_real_rate[j, relay_best])
                 greedy_link_idx[j] = 1
 
     if not relay_enabled:
         relay_candidates[:] = np.arange(u, dtype=int)[:, None]
         if k > 1:
             relay_candidates[:, 1:] = np.arange(u, dtype=int)[:, None]
-        link_option_pred[:, 1:] = direct_pred[:, None]
-        link_option_real[:, 1:] = direct_real[:, None]
+        link_option_pred[:, 1:] = direct_pred_rate[:, None]
+        link_option_real[:, 1:] = direct_real_rate[:, None]
         relay_mode[:] = 0
         best_relay[:] = np.arange(u, dtype=int)
-        best_pred[:] = direct_pred
-        best_real[:] = direct_real
+        best_pred[:] = direct_pred_rate
+        best_real[:] = direct_real_rate
         greedy_link_idx[:] = 0
 
     return (
@@ -325,6 +352,14 @@ def apply_schedule(
     snr_u2u_1rb: Optional[Callable[[int, int, bool], float]] = None,
     return_link_options: bool = False,
 ):
+    """Apply orthogonal resource shares under the OFDMA-based relaxed model.
+
+    The scheduler first computes a frequency-flat spectral efficiency per
+    candidate link, then allocates a continuous orthogonal resource share over
+    the total bandwidth-time resource. The achieved rate is computed as
+    resource_share * total_bandwidth * spectral_efficiency. This intentionally
+    abstracts away RB-level assignment and frequency selectivity.
+    """
     u = int(n_uavs)
     bw = _resolve_total_bandwidth(
         total_bandwidth=total_bandwidth,
@@ -344,8 +379,8 @@ def apply_schedule(
         link_option_real,
         best_relay,
         relay_mode,
-        c_dec,
-        c_real_best,
+        sched_reference_rate,
+        achieved_rate_best,
         greedy_link_idx,
     ) = compute_link_option_summary(
         n_uavs=u,
@@ -360,16 +395,16 @@ def apply_schedule(
     if share_mode == "equal":
         share = compute_share_equal(u)
     elif share_mode == "maxmin":
-        share = compute_share_maxmin(c_dec, eps)
+        share = compute_share_maxmin(sched_reference_rate, eps)
     elif share_mode == "alpha_fixed":
         if fixed_alpha is None:
             raise TypeError("apply_schedule(share_mode='alpha_fixed') requires fixed_alpha.")
-        share = compute_share_alpha_fair(c_dec, eps, fixed_alpha)
+        share = compute_share_alpha_fair(sched_reference_rate, eps, fixed_alpha)
     else:
         raise ValueError(f"Unsupported share_mode: {share_mode}")
 
-    pred = (share * c_dec).astype(np.float64)
-    achieved_r = (share * c_real_best).astype(np.float64)
+    pred = (share * sched_reference_rate).astype(np.float64)
+    achieved_r = (share * achieved_rate_best).astype(np.float64)
     feasible = True
 
     if return_link_options:

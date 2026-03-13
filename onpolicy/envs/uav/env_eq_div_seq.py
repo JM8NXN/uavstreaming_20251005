@@ -3,6 +3,7 @@ import numpy as np
 from gym import spaces
 
 from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
+from onpolicy.envs.uav.core.base_env import _require_namespace_attrs
 from onpolicy.envs.uav.core.scheduler import compute_share_alpha_fair
 
 
@@ -15,16 +16,21 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
 
     def __init__(self, args, **kwargs):
         super().__init__(args, **kwargs)
+        _require_namespace_attrs(
+            args,
+            ("alpha_min", "alpha_max", "alpha_bins"),
+            owner=self.__class__.__name__,
+        )
 
         self.n_allocator_agents = 1
         self.n_agents = self.n_uavs + self.n_allocator_agents
         self.alloc_agent_idx = self.n_uavs
 
-        self.alpha_min = float(getattr(args, "alpha_min", 1.0))
-        self.alpha_max = float(getattr(args, "alpha_max", 10.0))
+        self.alpha_min = float(args.alpha_min)
+        self.alpha_max = float(args.alpha_max)
         if self.alpha_max < self.alpha_min:
             self.alpha_max = self.alpha_min
-        self.alpha_bins = int(getattr(args, "alpha_bins", 10))
+        self.alpha_bins = int(args.alpha_bins)
         self.alpha_bins = max(self.alpha_bins, 2)
 
         self.alpha_fairness_current = self.alpha_min

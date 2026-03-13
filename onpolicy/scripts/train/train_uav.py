@@ -70,15 +70,15 @@ def _is_seq_mode(all_args):
 
 
 def _is_hier_link_mode(all_args):
-    return getattr(all_args, "link_selection_mode", "greedy_best") == "rl_top2"
+    return all_args.link_selection_mode == "rl_top2"
 
 
 def _is_residual_allocator_mode(all_args):
-    return getattr(all_args, "time_allocation_mode", None) in HIER_ALLOCATOR_MODES[:2]
+    return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES[:2]
 
 
 def _is_target_rate_allocator_mode(all_args):
-    return getattr(all_args, "time_allocation_mode", None) in HIER_ALLOCATOR_MODES[2:]
+    return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES[2:]
 
 
 def _is_continuous_action_algorithm(all_args):
@@ -135,7 +135,7 @@ def parse_args(args, parser):
     parser.add_argument('--num_agents', type=int,
                         default=5, help="number of players")
 
-    all_args = parser.parse_known_args(args)[0]
+    all_args = parser.parse_args(args)
 
     return all_args
 
@@ -154,7 +154,7 @@ def main(args):
     is_target_rate_allocator_mode = _is_target_rate_allocator_mode(all_args)
 
     required_mode_args = ("time_allocation_mode", "relay_mode", "tile_split_mode")
-    missing_mode_args = [k for k in required_mode_args if getattr(all_args, k, None) is None]
+    missing_mode_args = [k for k in required_mode_args if getattr(all_args, k) is None]
     if missing_mode_args:
         raise ValueError(
             "Missing required UAV mode arguments: "

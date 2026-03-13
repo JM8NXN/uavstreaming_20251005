@@ -2,6 +2,8 @@
 
 This repository contains a multi-agent UAV video-streaming environment and training code for both cooperative and independent reinforcement learning methods. The current codebase focuses on bitrate allocation, relay selection, and encoding decisions rather than on the original benchmark suite shipped with upstream MAPPO.
 
+For the UAV experiments, the wireless resource model is intentionally abstracted as an OFDMA-based share-relaxed model: each step uses a frequency-flat effective link over the total bandwidth, and the scheduler allocates continuous orthogonal resource shares over the bandwidth-time resource without explicit RB-level scheduling or frequency selectivity.
+
 The main training entrypoint is [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py). The repository supports deterministic `alpha_fixed` allocation, sequential `alpha_fairness` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_top2`. Legacy `equal` and `maxmin` allocation names are still accepted as compatibility aliases. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
 
 This repository is adapted from the MAPPO/on-policy codebase and extended for UAV streaming experiments.
@@ -86,8 +88,8 @@ python onpolicy/scripts/train/train_uav.py \
 Representative shell-script entrypoints:
 
 - [train_uav_proposal_hotspot.sh](onpolicy/scripts/train_uav_proposal_hotspot.sh): hotspot RMAPPO run with deterministic `alpha_fixed` allocation (`alpha=1.0`), relay enabled, and tile split
-- [train_uav_proposal_hotspot_linkseq.sh](onpolicy/scripts/train_uav_proposal_hotspot_linkseq.sh): hierarchical link-selection run with `rl_top2` and tile split
-- [train_uav_proposal_hotspot_linkseq_qp.sh](onpolicy/scripts/train_uav_proposal_hotspot_linkseq_qp.sh): hierarchical link-selection run with `rl_top2` and single-QP encoding
+- [train_uav_linkseq.sh](onpolicy/scripts/train_uav_linkseq.sh): hierarchical link-selection run with `rl_top2` and tile split
+- [train_uav_linkseq_qp.sh](onpolicy/scripts/train_uav_linkseq_qp.sh): hierarchical link-selection run with `rl_top2` and single-QP encoding
 - [train_uav_lagppo_continuous_alphafair_split.sh](onpolicy/scripts/train_uav_lagppo_continuous_alphafair_split.sh): continuous Lagrangian PPO example for `alpha_fairness`
 
 ## Experiment modes and important flags
@@ -97,6 +99,7 @@ Representative shell-script entrypoints:
 - `scenario_name`: `chicago`, `miami` for the bitrate/profile setting used by the environment
 - `algorithm_name`: parser-supported choices are `rmappo`, `mappo`, `happo`, `hatrpo`, `mat`, `mat_dec`, `idqn`, `dqn`, `iqn`, `cvar_dqn`, `lagppo`, `lagppo_continuous`, `sac_discrete`, and `sac_continuous`; UAV-focused choices are `rmappo`, `lagppo`, `lagppo_continuous`, `dqn`, `idqn`, `iqn`, `sac_discrete`, and `sac_continuous`
 - `time_allocation_mode`: `alpha_fixed` for deterministic alpha-fair scheduling and `alpha_fairness` for sequential allocator-agent mode; legacy `equal` and `maxmin` remain available as compatibility aliases
+- `resource_model`: `ofdma_share_relaxed` for the current OFDMA-based share-relaxed abstraction over the total bandwidth-time resource; this is the only supported UAV resource model in the current codebase
 - `fixed_alpha`: deterministic alpha value used when `time_allocation_mode=alpha_fixed`; `1.0` gives equal share and `-1.0` reproduces max-min
 - `relay_mode`: `on` or `off` to enable or disable relay transmission
 - `tile_split_mode`: `split` for tile-wise encoding or `no_split` for single-QP encoding
@@ -107,6 +110,13 @@ Representative shell-script entrypoints:
 See [onpolicy/config.py](onpolicy/config.py) for the full argument list.
 
 ## Mode constraints and caveats
+
+Resource-model caveat:
+
+- The published UAV environment is `OFDMA-based` in the sense of orthogonal multi-user resource sharing over the system bandwidth.
+- Each achieved rate is interpreted as `resource_share * total_bandwidth * spectral_efficiency`.
+- It does not perform explicit RB/subcarrier optimization.
+- It does not model frequency selectivity; each link is treated as a frequency-flat effective wideband channel within a step.
 
 The CLI accepts many combinations, but [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py) enforces additional constraints:
 
@@ -139,7 +149,8 @@ Logging behavior:
 - WandB is enabled by default.
 - Passing `--use_wandb` switches to local TensorBoard logging because the flag is defined with `store_false`.
 - Several provided shell scripts contain hard-coded, user-specific WandB entity values in `--user_name`; replace those before running them in your own environment.
-- `--wandb_name` appears in some scripts but is not part of the documented parser interface. It is only tolerated because the training script uses `parse_known_args`.
+- `--wandb_name` is accepted as a compatibility flag for existing scripts.
+- Unknown CLI flags are rejected so mistyped experiment parameters fail fast instead of being silently ignored.
 
 ## Evaluation
 
