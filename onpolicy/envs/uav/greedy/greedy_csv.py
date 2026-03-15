@@ -5,6 +5,8 @@ import os
 import csv
 from typing import Dict, List, Any
 
+from onpolicy.envs.uav.bitrate_tables import get_tile_bitrate_table
+
 
 class UAVStreamGreedyEnv():
     def __init__(
@@ -108,6 +110,7 @@ class UAVStreamGreedyEnv():
         # self.bitrate_for_video_quality = [1028, 2497, 3748, 4940, 6208]  # 各品質レベルに対するタイルのビットレート，35, 40, 45, 50QP
         # [0, 0.44, 0.82, 1.17, 1.49], [4.62]
         self.scenario_name = args.scenario_name
+        self.bitrate_profile = getattr(args, "bitrate_profile", "scene3")
         # self.bitrate_for_video_quality = self._select_bitrate_array(self.scenario_name)
 
         self.qp_min = 30
@@ -118,32 +121,15 @@ class UAVStreamGreedyEnv():
         self.n_qp_actions  = self.qp_levels
         self.tile_share = 1.0 / (self.m_tiles * self.n_tiles)
 
-        if self.scenario_name.lower() == "chicago":
-            self._qp_A = 3.31e3
-            self._qp_B = 0.163
-            self._qp_C = 4.26e2
-            self._qp_D = 0.940
-        elif self.scenario_name.lower() == "miami":
-            self._qp_A = 5.52e3
-            self._qp_B = 0.191
-            self._qp_C = 1.73e3
-            self._qp_D = 0.191
-        else:
-            raise NameError
-
-        base_min_bps = self._bitrate_full_mbps(self.qp_max) * 1e6  # [bit/s]
+        self._tile_br_table = get_tile_bitrate_table(
+            self.bitrate_profile,
+            self.n_all_tiles,
+            qp_min=self.qp_min,
+            qp_max=self.qp_max,
+        )
+        base_min_bps = float(self._tile_br_table[self.qp_max - self.qp_min]) * float(self.n_all_tiles)
 
         self.qp  = np.zeros(self.n_uavs, dtype=int)
-
-        # --- Precompute per-QP tile bitrate table (QP=30..50) ---
-        qps = np.arange(self.qp_min, self.qp_max + 1, dtype=np.float64)
-
-        # full-frame bitrate [Mbps] from your fitted model (vectorized)
-        full_mbps = (self._qp_A * np.exp(-self._qp_B * qps) +
-                    self._qp_C * np.exp(-self._qp_D * qps))
-
-        # tile bitrate [bps]
-        self._tile_br_table = full_mbps * 1e6 * self.tile_share  # shape (21,)
 
         # reference tile bitrate is QP_max (coarsest)
         self.reference_qp = self.qp_max
@@ -452,16 +438,6 @@ class UAVStreamGreedyEnv():
 
         qp = (self.qp_min + idx).astype(np.int64)
         return qp
-
-    def _bitrate_full_mbps(self, qp):
-        qp = float(np.clip(qp, self.qp_min, self.qp_max))
-        bitrate = float(self._qp_A) * math.exp(-float(self._qp_B) * qp) \
-                    + float(self._qp_C) * math.exp(-float(self._qp_D) * qp)
-        return bitrate
-
-    def _tile_bitrate_bps(self, qp):
-        # フルフレームMbps → タイルbps
-        return self._bitrate_full_mbps(qp) * 1e6 * self.tile_share
 
     def _update_distances_angles(self) -> None:
         """
@@ -1723,6 +1699,8 @@ def write_error_cdf_csv(csv_path: str, errors: List[float]) -> None:
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--carrier_frequency", type=float, default=2.0e9)
+    parser.add_argument("--bitrate_profile", type=str, default="scene3",
+                        choices=["scene3", "scene4", "scene5"])
     parser.add_argument("--weight_temp_jit", type=float, default=0.4)
     parser.add_argument("--weight_space_jit", type=float, default=1.0)
     parser.add_argument("--stall_penalty", type=float, default=15.0)
@@ -1739,51 +1717,52 @@ def parse_args():
     return parser.parse_args()
 
 
-args = parse_args()
-# make_env = lambda: UAVStreamGreedyEnv(args)
-# result = evaluate(n_episodes=100, make_env=make_env, base_seed=12345, per_episode_seed=True)
-EnvCls = UAVStreamGreedyEnv
-seeds = [1, 2, 3, 4, 5]
-all_results = []
-episode_rows = []
-seed_rows = []
-all_errors = []
+if __name__ == "__main__":
+    args = parse_args()
+    # make_env = lambda: UAVStreamGreedyEnv(args)
+    # result = evaluate(n_episodes=100, make_env=make_env, base_seed=12345, per_episode_seed=True)
+    EnvCls = UAVStreamGreedyEnv
+    seeds = [1, 2, 3, 4, 5]
+    all_results = []
+    episode_rows = []
+    seed_rows = []
+    all_errors = []
 
-for s in seeds:
-    res = eval_greedy_one_seed_use_eval(
-        EnvCls, args, seed=s, n_episodes=128, rank=0,
-        episode_rows_out=episode_rows,
-        seed_rows_out=seed_rows
-    )
-    all_results.append(res)
-    all_errors.extend(res.get("errors_all", []))
-    print_seed_result(res)
+    for s in seeds:
+        res = eval_greedy_one_seed_use_eval(
+            EnvCls, args, seed=s, n_episodes=128, rank=0,
+            episode_rows_out=episode_rows,
+            seed_rows_out=seed_rows
+        )
+        all_results.append(res)
+        all_errors.extend(res.get("errors_all", []))
+        print_seed_result(res)
 
-# Save CSVs
-out_dir = "greedy_csv"
-base = f"{args.movement_mode}_{args.scenario_name}_eta{args.safety_param:.2f}"
-episodes_csv = os.path.join(out_dir, f"{base}_episodes.csv")
-seeds_csv    = os.path.join(out_dir, f"{base}_seeds.csv")
-errors_csv   = os.path.join(out_dir, f"{base}_error_cdf.csv")
+    # Save CSVs
+    out_dir = "greedy_csv"
+    base = f"{args.movement_mode}_{args.scenario_name}_eta{args.safety_param:.2f}"
+    episodes_csv = os.path.join(out_dir, f"{base}_episodes.csv")
+    seeds_csv    = os.path.join(out_dir, f"{base}_seeds.csv")
+    errors_csv   = os.path.join(out_dir, f"{base}_error_cdf.csv")
 
-write_dict_rows_csv(episodes_csv, episode_rows)
-write_dict_rows_csv(seeds_csv, seed_rows)
-write_error_cdf_csv(errors_csv, all_errors)
+    write_dict_rows_csv(episodes_csv, episode_rows)
+    write_dict_rows_csv(seeds_csv, seed_rows)
+    write_error_cdf_csv(errors_csv, all_errors)
 
-print(f"Wrote: {episodes_csv}")
-print(f"Wrote: {seeds_csv}")
-print(f"Wrote: {errors_csv}")
+    print(f"Wrote: {episodes_csv}")
+    print(f"Wrote: {seeds_csv}")
+    print(f"Wrote: {errors_csv}")
 
-summary = summarize_over_5seeds(all_results)
+    summary = summarize_over_5seeds(all_results)
 
-print("\n================ 5-seed summary (A: mean over seed-means) ================")
-print(f"QoE (seed-mean): {summary['A_QoE_seed_mean']:.6f} ± {summary['A_QoE_seed_std']:.6f}  (std over seeds)")
-print("---- stats (seed-mean ± seed-std) ----")
-for k in summary["keys"]:
-    mu = summary["A_seed_mean"][k]
-    sd = summary["A_seed_std"][k]
-    print(f"{k}: {mu:.6f} ± {sd:.6f}")
+    print("\n================ 5-seed summary (A: mean over seed-means) ================")
+    print(f"QoE (seed-mean): {summary['A_QoE_seed_mean']:.6f} ± {summary['A_QoE_seed_std']:.6f}  (std over seeds)")
+    print("---- stats (seed-mean ± seed-std) ----")
+    for k in summary["keys"]:
+        mu = summary["A_seed_mean"][k]
+        sd = summary["A_seed_std"][k]
+        print(f"{k}: {mu:.6f} ± {sd:.6f}")
 
-if summary["B_QoE_all_mean"] is not None:
-    print("\n================ 5-seed summary (B: mean over all episodes) ================")
-    print(f"QoE (all-ep): {summary['B_QoE_all_mean']:.6f} ± {summary['B_QoE_all_std']:.6f}  (std over all episodes)")
+    if summary["B_QoE_all_mean"] is not None:
+        print("\n================ 5-seed summary (B: mean over all episodes) ================")
+        print(f"QoE (all-ep): {summary['B_QoE_all_mean']:.6f} ± {summary['B_QoE_all_std']:.6f}  (std over all episodes)")

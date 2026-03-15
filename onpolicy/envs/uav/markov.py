@@ -13,7 +13,7 @@ except NameError as e:
 # Default args (same as the user's defaults)
 args = SimpleNamespace(
     carrier_frequency=2.4e9,
-    bitrate_profile="chicago",
+    bitrate_profile="scene3",
     weight_temp_jit=0.8,
     weight_space_jit=4.0,
     stall_penalty=10.0,

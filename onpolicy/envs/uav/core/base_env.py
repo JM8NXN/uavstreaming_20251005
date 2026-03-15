@@ -5,6 +5,8 @@ import numpy as np
 import gym
 from gym import spaces 
 
+from onpolicy.envs.uav.bitrate_tables import get_tile_bitrate_table
+
 from .scheduler import apply_schedule, validate_alpha_fairness_alpha
 from .variant_spec import ALLOCATION_SHARE_ATTR, VariantSpec, normalize_share_attr
 
@@ -44,6 +46,7 @@ class UAVStreamCoreEnv(gym.Env):
                 "total_bandwidth",
                 "uav_tx_power_mw",
                 "scenario_name",
+                "bitrate_profile",
                 "min_rate_margin",
                 "weight_temp_jit",
                 "weight_space_jit",
@@ -213,6 +216,7 @@ class UAVStreamCoreEnv(gym.Env):
         # self.bitrate_for_video_quality = [1028, 2497, 3748, 4940, 6208]  # 各品質レベルに対するタイルのビットレート，35, 40, 45, 50QP
         # [0, 0.44, 0.82, 1.17, 1.49], [4.62]
         self.scenario_name = args.scenario_name
+        self.bitrate_profile = args.bitrate_profile
         # self.bitrate_for_video_quality = self._select_bitrate_array(self.scenario_name)
 
         self.qp_min = 30
@@ -225,33 +229,24 @@ class UAVStreamCoreEnv(gym.Env):
         self.n_qp_actions = self.qp_levels
         self.tile_share = 1.0 / (self.m_tiles * self.n_tiles)
 
-        if self.scenario_name.lower() == "chicago":
-            self._qp_A = 3.31e3
-            self._qp_B = 0.163
-            self._qp_C = 4.26e2
-            self._qp_D = 0.940
-        elif self.scenario_name.lower() == "miami":
-            self._qp_A = 5.52e3
-            self._qp_B = 0.191
-            self._qp_C = 1.73e3
-            self._qp_D = 0.191
-        else:
-            raise NameError
+        self._tile_br_table = get_tile_bitrate_table(
+            self.bitrate_profile,
+            self.n_all_tiles,
+            qp_min=self.qp_min,
+            qp_max=self.qp_max,
+        )
 
         # 参照ビットレート（FoV対数効用の分母）：最大QP（=最も粗い画質）に合わせておく
         self.reference_qp = self.qp_max
-        self.reference_bitrate = self._tile_bitrate_bps(self.reference_qp)
-
-        # ---- QP(30..50) -> tile bitrate lookup table (avoid exp every step) ----
-        qps = np.arange(self.qp_min, self.qp_max + 1)
-        tile_br = np.array([self._tile_bitrate_bps(int(q)) for q in qps], dtype=np.float64)
-        self._tile_br_table = tile_br  # index = qp - qp_min
+        self.reference_bitrate = float(self._tile_br_table[self.reference_qp - self.qp_min])
 
         # ---- log(tile_bitrate/reference_bitrate) table for spatial jitter ----
-        self._log_tile_over_ref = np.log((tile_br + self.eps) / (self.reference_bitrate + self.eps))
+        self._log_tile_over_ref = np.log(
+            (self._tile_br_table + self.eps) / (self.reference_bitrate + self.eps)
+        )
         self._util_table = self._log_tile_over_ref.copy()
 
-        base_min_bps = self._bitrate_full_mbps(self.qp_max) * 1e6  # [bit/s]
+        base_min_bps = float(self._tile_br_table[self.qp_max - self.qp_min]) * float(self.n_all_tiles)
         self.min_rate_margin = args.min_rate_margin
         self.R_min_bps = self.min_rate_margin * base_min_bps
 
@@ -689,16 +684,6 @@ class UAVStreamCoreEnv(gym.Env):
         obs_n = self._get_obs()
         return obs_n, reward_n, done_n, info_n
     
-
-    def _bitrate_full_mbps(self, qp):
-        qp = float(np.clip(qp, self.qp_min, self.qp_max))
-        bitrate = float(self._qp_A) * math.exp(-float(self._qp_B) * qp) \
-                    + float(self._qp_C) * math.exp(-float(self._qp_D) * qp)
-        return bitrate
-
-    def _tile_bitrate_bps(self, qp):
-        # フルフレームMbps → タイルbps
-        return self._bitrate_full_mbps(qp) * 1e6 * self.tile_share
 
     def _update_distances_angles(self) -> None:
         """
