@@ -67,7 +67,7 @@ for seed in $(seq ${seed_max}); do
         --eval_only \
         --weight_temp_jit 0.1\
         --weight_space_jit 0.1\
-        --bitrate_profile "miami" \
+        --bitrate_profile "scene3" \
         --model_dir ~/uavstreaming_20251005/onpolicy/scripts/results/proposal/uav/proposal/rmappo/sweep/uav/wandb/run-20251010_001207-tfem6jx8/files
 
     # --use_linear_entropy_decay --entropy_coef_start 0.03 --entropy_coef_end 0.005

@@ -1,0 +1,586 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote. If that is unneeded, please comment it out.
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+% \usepackage{url}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\urlstyle{same}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+
+    
+\begin{document}
+
+%\title{Relay-Assisted Adaptive UAV $360^\circ$ Video Transmission}
+\title{Adaptive Multi-UAV $360^\circ$ Video Transmission}
+
+
+% \author{\IEEEauthorblockN{Soya Iimura, Zhi Liu}
+% \IEEEauthorblockA{\textit{The University of Electro-Communications, Tokyo, Japan} \\
+% Email: \{iimurasoya,liuzhi\}@uec.ac.jp
+% }
+% \and
+% \IEEEauthorblockN{Takuya Fujihashi,Shunsuke Saruwatari}
+% \IEEEauthorblockA{\textit{Osaka University,
+% Osaka, Japan} \\
+% Email: \{tfuji,saru\}@ist.osaka-u.ac.jp
+% }}
+
+\author{
+\IEEEauthorblockN{Soya Iimura\IEEEauthorrefmark{1}, Takuya Fujihashi\IEEEauthorrefmark{2}, Shunsuke Saruwatari\IEEEauthorrefmark{2}, Zhi Liu\IEEEauthorrefmark{1}}
+\IEEEauthorblockA{\IEEEauthorrefmark{1}\textit{The University of Electro-Communications, Tokyo, Japan}\\
+Email: \{iimurasoya, liuzhi\}@uec.ac.jp}
+\IEEEauthorblockA{\IEEEauthorrefmark{2}\textit{The University of Osaka, Osaka, Japan}\\
+Email: \{tfuji, saru\}@ist.osaka-u.ac.jp}
+}
+
+
+
+\maketitle
+
+\maketitle
+
+\begin{abstract}
+This paper considers infrastructure-less immersive $360^\circ$ first-person-view video streaming for search-and-rescue (SAR) missions in disaster-struck urban areas, where terrestrial base stations are unavailable and air-to-ground (A2G) links can suffer from severe non-line-of-sight-induced throughput degradation. We study a time-division multiple access system in which each unmanned aerial vehicle (UAV) delivers a tiled $360^\circ$ video to its associated ground pilot either directly over an A2G link or via two-hop relaying over an air-to-air (A2A) link and a subsequent A2G link. To improve pilots' quality of experience (QoE) under delayed and imperfect channel state information (CSI), we propose a practical three-stage framework consisting of (i) coordinator-assisted forwarding selection based on geometry and delayed CSI, (ii) slot-level scheduling, and (iii) distributed online video adaptation at each UAV using Independent Proximal Policy Optimization (IPPO). We formulate a QoE-driven stochastic optimization problem that explicitly accounts for utility, temporal and spatial quality jitter, and stall penalties, and adopt IPPO to enable robust encoding adaptation. Simulations with representative SAR mobility patterns and real $360^\circ$ video content demonstrate consistent QoE gains over baselines.%, mainly by reducing stall events while maintaining high perceived quality.
+
+\end{abstract}
+
+\begin{IEEEkeywords}
+search and rescue (SAR), unmanned aerial vehicles (UAVs), multi-UAV systems,
+relay-assisted transmission, 360-degree video streaming, quality of experience (QoE)
+\end{IEEEkeywords}
+
+\section{Introduction}
+Unmanned aerial vehicles (UAVs) are increasingly adopted in search-and-rescue (SAR) and disaster-response missions, where rapid aerial situational awareness can improve the speed and safety of decision making \cite{Yucesoy2025DronesDisasterReview,Niedzielski2018SARField,Lyu2023SARSUAVSurvey,LopezVillegas2026UAVEmergencyCommsSLR}.
+A common operational mode is first-person-view (FPV) teleoperation, in which a ground pilot navigates the UAV based on the live onboard video feed.
+Beyond conventional narrow-field cameras, $360^\circ$ video can provide an immersive FPV experience and richer contextual information by allowing the pilot to freely explore the surrounding scene \cite{Chiariotti2021Survey360,Aerial360}.
+
+Despite these benefits, delivering high-resolution live $360^\circ$ FPV video over wireless links remains challenging.
+Immersive video streaming requires substantially higher bandwidth demands and stricter latency constraints than traditional 2D video, and its performance is sensitive to viewport dynamics and rate fluctuations \cite{Yaqoob2020Survey360,Chiariotti2021Survey360}.
+Moreover, remote piloting requires low-latency and high-quality video delivery for safe control, which is difficult to guarantee with ground-centric wireless connectivity under highly dynamic conditions \cite{Gonzalez2023FPVQoE}.
+These challenges become more severe in urban disaster areas, where air-to-ground (A2G) links often experience non-line-of-sight (NLoS) propagation and deep shadowing, and terrestrial infrastructure may be unavailable or unreliable.
+
+Related work has studied UAV video transmission and resource management from multiple aspects.
+In particular, multi-UAV video streaming and quality of experience (QoE)-aware uplink resource allocation have been investigated under infrastructure-based settings \cite{He2019MultiUAVQoE}.
+In addition, recent studies on aerial $360^\circ$ video delivery for immersive FPV mainly consider a single UAV and typically assume cellular connectivity supported by terrestrial base stations \cite{Aerial360}.
+However, the joint design of (i) infrastructure-less multi-UAV scheduling and forwarding selection over air-to-air (A2A)/Air-to-ground (A2G) links and (ii) viewport-distribution-aware $360^\circ$ video adaptation under imperfect and delayed channel knowledge, remains under-explored.
+
+In this paper, we consider a time-division multiple access (TDMA)\footnote{It should be noted that the proposed scheme can be readily extended to orthogonal access schemes that allocate time–frequency resources, such as OFDMA.} multi-UAV streaming system deployed in a disaster scenario without terrestrial base stations.
+To mitigate non-line-of-sight (NLoS)-induced throughput degradation, we exploit two-hop relaying via A2A links and perform slot-level scheduling by a coordinator UAV.
+Meanwhile, to maximize the pilots' viewing quality under stochastic channels and uncertain viewing directions, each UAV adaptively selects an appropriate $360^\circ$ video encoding rate. 
+Extensive simulations with representative SAR mobility patterns and real $360^\circ$ video contents show that the proposed framework consistently improves overall QoE and reduces stall events compared to the baselines.
+Our main contributions are summarized as follows:
+\begin{itemize}
+    \item We propose a practical three-stage framework consisting of geometry- and delayed-CSI-based forwarding selection by a coordinator UAV, simple slot-level time allocation, and distributed online video adaptation. To the best of our knowledge, this is the first study on infrastructure-less multi-UAV $360^\circ$ FPV video transmission, targeting QoE optimization.
+    \item We formulate a QoE-driven stochastic optimization problem that explicitly accounts for utility, temporal and spatial quality jitter, and stall penalties under delayed and imperfect channel state information (CSI), and adopt independent proximal policy optimization (IPPO) to enable robust encoding adaptation under uncertainty and partial observability.
+    \item Extensive simulations with representative SAR mobility patterns and real $360^\circ$ video contents demonstrate that the proposed method improves overall QoE and reduces stalls compared to the baselines.
+\end{itemize}
+
+The rest of this paper is organized as follows. Section II introduces the system model and problem formulation. Section III presents the proposed method for solving the problem. Section IV presents the simulation results, and Section V concludes the paper.
+
+
+\section{System}
+
+\subsection{System Model}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.5\textwidth]{figure/system_model.pdf}
+    \caption{Illustration of the system. A coordinator UAV performs slot-level scheduling, time allocation, and forwarding selection. Within each slot, transmissions are time-multiplexed in TDMA sub-slots. If stream $i$ is served via relay UAV $i'$, UAV $i$ first sends the $360^\circ$ video to $i'$ over an A2A link, and then $i'$ forwards it to ground pilot $i$ over an A2G link. UAV~$i'$'s own stream is transmitted in another sub-slot within the slot.}
+    \label{fig:system_model}
+\end{figure}
+
+We consider a TDMA wireless system operating in a disaster scenario in which terrestrial base stations are unavailable. To mitigate infrastructure outages, a multi-UAV video streaming framework is proposed that employs relay-assisted transmission and slot-level resource scheduling.
+
+We consider a discrete-time system operating over $T$ slots, each of duration $\Delta t$. It is also assumed that $\Delta t$ is chosen such that system-level variations, including UAV mobility, relay associations, and video-quality adaptation, can be appropriately represented within each slot.
+We choose $\Delta t$ such that the UAV positions, relay associations, and video-quality levels are approximately constant within each slot, and are updated only at slot boundaries.
+Let $\mathcal{T}=\{1,\ldots,T\}$ and $\mathcal{I}=\{1,\ldots,I\}$ denote the sets of time-slot indices and pilot--UAV pair indices, respectively.
+In addition to these $I$ UAVs, we assume the presence of a dedicated coordinator UAV that is responsible for slot-level time allocation and forwarding selection based on the observed system state.
+Fig.~\ref{fig:system_model} illustrates the considered architecture, including the coordinator UAV and the direct/relay transmission over A2G and A2A links.
+
+Let the position of the ground pilot $i\in\mathcal{I}$ be represented by $\mathbf{p}_i^\mathrm{pilot}=[x_i^\mathrm{pilot},  y_i^\mathrm{pilot},  0]\in\mathbb{R}^3$, and the position of the UAV operated by ground pilot $i$ be represented by $\mathbf{p}_i^\mathrm{UAV}[t]=[x_i^\mathrm{UAV}[t], y_i^\mathrm{UAV}[t], z_i^\mathrm{UAV}[t]]\in\mathbb{R}^3$.
+Let $d_{i, j}^\mathrm{A2G}[t]$ denote the A2G distance between UAV $i$ and ground pilot $j\in\mathcal{I}$, and $d_{i, i'}^\mathrm{A2A}[t]$ denote the A2A distance between UAVs $i$ and $i'\in\mathcal{I}\setminus\{i\}$:
+\begin{align}
+    d_{i, j}^\mathrm{A2G}[t] & = \|\mathbf{p}_j^\mathrm{pilot}-\mathbf{p}_i^\mathrm{UAV}[t]\|, \label{eq:distance_a2g} \\
+    d_{i, i'}^\mathrm{A2A}[t] & = \|\mathbf{p}_{i'}^\mathrm{UAV}[t]-\mathbf{p}_{i}^\mathrm{UAV}[t]\|. \label{eq:distance_a2a}
+\end{align}
+The elevation angle (in degrees) between UAV $i$ and ground pilot $j$ is:
+\begin{equation}
+    \theta_{i, j}[t] = (180/\pi)\arcsin\!\left(z_i^\mathrm{UAV}[t]/d_{i, j}^\mathrm{A2G}[t]\right). \label{eq:theta}
+\end{equation}
+
+Within each slot, we adopt a TDMA time-sharing model \cite{TseViswanath2005}, where stream $i$ is allocated a fraction $\alpha_i[t]\in[0,1]$ of the slot duration. During its allocated time, stream $i$ occupies the entire system bandwidth $B_\mathrm{tot}$. Accordingly, the per-slot time-allocation constraint is given by:
+\begin{equation}
+\sum_{i\in\mathcal{I}}\alpha_i[t]\le 1,\quad \forall t\in\mathcal{T}.\label{eq:resource_const1}
+\end{equation}
+Under the time-sharing relaxation, the intra-slot ordering of transmissions is immaterial.
+We assume that each UAV can further interleave its transmit/receive operations across different streams within the slot’s time resource without imposing additional node-level constraints.
+Accordingly, switching and processing overheads are neglected.
+Let $\beta_i[t]\in\mathcal{I}$ denote the forwarding-selection variable for stream $i$ in slot $t$.
+If $\beta_i[t]=i$, UAV $i$ streams its $360^\circ$ video to the ground pilot $i$ over the A2G link.
+If $\beta_i[t]=i'\neq i$, UAV $i$ streams the video to UAV $i'$ over the A2A link, and UAV $i'$ forwards the video to the ground pilot $i$ over the A2G link.
+
+\subsection{Communication Model}
+We assume that the current node locations are available to the coordinator via positioning, whereas the stochastic propagation components are not instantly observable and become available only with a one-slot delay due to channel estimation and feedback latency. 
+To capture mobility-induced temporal correlation while keeping the model tractable,
+we follow a correlation-distance-based spatial consistency philosophy as in the 3GPP channel model \cite{TR38901}.
+For tractability, we further approximate the resulting link-state evolution by a two-state first-order Markov chain \cite{Boban}.
+
+\subsubsection{Link SNR and Spectral Efficiency}
+We consider two link types $\chi\in\{\mathrm{A2G},\mathrm{A2A}\}$.
+For link $(u,v)$ at slot $t$, the path loss (in dB) is modeled as:
+\begin{equation}
+L_{u,v}^{(\chi)}[t]
+= L_{\mathrm{FSPL}}\!\left(d_{u,v}^{(\chi)}[t]\right) + \eta_{u,v}[t],
+\label{eq:pathloss_general}
+\end{equation}
+where $\eta_{u,v}[t]$ denotes the additional loss term (shadowing) in dB, and
+$d_{u,v}^{(\chi)}[t]$ is given by \eqref{eq:distance_a2g} for A2G links
+and by \eqref{eq:distance_a2a} for A2A links.
+For A2G links, $u$ is a UAV and $v$ is a ground pilot.
+For A2A links, both $u$ and $v$ are UAVs.
+
+For A2G links, the LoS probability follows the S-curve model \cite{Al-Hourani}:
+\begin{equation}
+P_{u,v}^{\mathrm{LoS}}[t]
+= \frac{1}{1 + a_\mathrm{LoS}\exp\!\left\{-b_\mathrm{LoS}\left(\theta_{u,v}[t]-a_\mathrm{LoS}\right)\right\}},
+\label{eq:plos_a2g}
+\end{equation}
+where $\theta_{u,v}[t]$ is given by \eqref{eq:theta}.
+For A2A links, we assume persistent LoS and set $P_{u,v}^{\mathrm{LoS}}[t]\equiv 1$.
+
+Let $S_{\mathrm{tx}}$ denote the transmit power spectral density (PSD), and
+let $F^{(\chi)}$ be the receiver noise figure (in dB) for link type $\chi$.
+The received signal-to-noise ratio~(SNR) is given by:
+\begin{equation}
+\mathrm{SNR}_{u,v}^{(\chi)}[t]
+= \frac{S_{\mathrm{tx}}}{N_0}\cdot
+10^{-\frac{L_{u,v}^{(\chi)}[t]+F^{(\chi)}}{10}},
+\label{eq:snr_general}
+\end{equation}
+where $N_0=1.38\times10^{-23}\cdot 290$ (W/Hz) is the thermal noise PSD.
+The achievable spectral efficiency is given by Shannon's formula as:
+\begin{equation}
+r_{u,v}^{(\chi)}[t] = \log_2\!\left(1+\mathrm{SNR}_{u,v}^{(\chi)}[t]\right).
+\label{eq:se_general}
+\end{equation}
+
+\subsubsection{Channel Transition}
+To capture mobility-induced temporal correlation, we model the large-scale channel components as temporally correlated random processes.
+For the link between nodes $u$ and $v$, let $s_{u,v}[t]\in\{0,1\}$ denote the LoS state at slot $t$ (1: LoS, 0: NLoS).
+We initialize $s_{u,v}[1]\sim\mathrm{Bernoulli}\!\left(P_{u,v}^{\mathrm{LoS}}[1]\right)$, where $P_{u,v}^{\mathrm{LoS}}[t]$ is given by \eqref{eq:plos_a2g}.
+For A2A links, we assume persistent LoS and set $s_{u,v}[t]\equiv 1$.
+
+Let $\mathbf{p}_x[t]\in\mathbb{R}^3$ denote the position of node $x$ at slot $t$, where
+$\mathbf{p}_x[t]=\mathbf{p}_i^{\mathrm{UAV}}[t]$ if $x$ is UAV $i$, and $\mathbf{p}_x[t]=\mathbf{p}_j^{\mathrm{pilot}}$ if $x$ is ground pilot $j$.
+We then define the displacement as $\Delta_x[t]\triangleq \|\mathbf{p}_x[t]-\mathbf{p}_x[t-1]\|$. We model $\{s_{u,v}[t]\}$ as a first-order two-state Markov chain whose state persistence depends on the UAV displacement $\Delta_u[t]$.
+Following the correlation-distance model in \cite{TR38901}, the LoS-state correlation coefficient for an A2G link is modeled as:
+\begin{equation}
+\rho_{u}^{\mathrm{LoS}}[t] = \exp\!\left(-\Delta_u[t]/d_\mathrm{corr}^\mathrm{LoS}\right).
+\end{equation}
+Let $\bar{P}_{u,v}^{\mathrm{LoS}}[t]\triangleq \frac{1}{2}\left(P_{u,v}^{\mathrm{LoS}}[t-1]+P_{u,v}^{\mathrm{LoS}}[t]\right), t\ge2$ and
+let $p_{u,v}^{ss'}[t]$ denote the LoS-state transition probability from $s$ at slot $t\!-\!1$ to $s'$ at slot $t$.
+% Define $\rho_t^{\mathrm{LoS}}\triangleq \rho_{u}^{\mathrm{LoS}}[t]$ and $\bar{P}_t\triangleq \bar{P}_{u,v}^{\mathrm{LoS}}[t]$.
+Under the persistence--renewal mixture model, the transition probabilities are:
+\begin{align}
+p_{u,v}^{01}[t] &= \left(1-\rho_{u}^{\mathrm{LoS}}[t]\right)\bar{P}_{u,v}^{\mathrm{LoS}}[t],\\
+p_{u,v}^{11}[t] &= \rho_{u}^{\mathrm{LoS}}[t] + \left(1-\rho_{u}^{\mathrm{LoS}}[t]\right)\bar{P}_{u,v}^{\mathrm{LoS}}[t],
+\end{align}
+with $p_{u,v}^{00}[t]=1-p_{u,v}^{01}[t]$ and $p_{u,v}^{10}[t]=1-p_{u,v}^{11}[t]$.
+
+Let $\eta_{u,v}[t]$ denote the (dB) shadowing term in \eqref{eq:pathloss_general}.
+We initialize $\eta_{u,v}[1]\sim\mathrm{Normal}\!\left(\mu_{s_{u,v}[1]}, \sigma_{s_{u,v}[1]}\right)$.
+Following the Gudmundson model \cite{Gudmundson}, the shadowing correlation coefficient is:
+\begin{equation}
+\rho_{u,v}^{\mathrm{SF}}[t] = \exp\!\left\{-(\Delta_u[t]+\Delta_v[t])/d_\mathrm{corr}^\mathrm{SF}\right\}.
+\end{equation}
+We generate temporally correlated shadowing via a first-order Gauss--Markov recursion \cite{Noureddine}:
+\begin{align}
+\eta_{u,v}[t]
+=&\ \mu_{s_{u,v}[t]}
++ \rho_{u,v}^{\mathrm{SF}}[t]\left(\eta_{u,v}[t-1]-\mu_{s_{u,v}[t-1]}\right) \nonumber\\
+&+ \sqrt{1-\left(\rho_{u,v}^{\mathrm{SF}}[t]\right)^2} \sigma_{s_{u,v}[t]} \xi_{u,v}[t],
+\end{align}
+where $\xi_{u,v}[t]\sim\mathrm{Normal}(0,1)$.
+
+\subsubsection{End-to-End Transmission Rate}
+For two-hop relaying, UAV $l$ employs decode-and-forward and splits the allocated time for stream $i$ between the two hops. This intra-stream split is captured by the end-to-end spectral efficiency in \eqref{eq:rtx_def}.
+Based on the link rates defined above, we introduce the end-to-end achievable spectral efficiency associated with selecting forwarding UAV $l$ for stream $i$ at slot $t$, which is given by:
+\begin{align}
+r_{i, l}^{\mathrm{tx}}[t] =
+\begin{cases}
+r_{i, i}^{(\mathrm{A2G})}[t], & \text{if } l=i,\\
+\dfrac{r_{i, l}^{(\mathrm{A2A})}[t]\;r_{l, i}^{(\mathrm{A2G})}[t]}
+{r_{i, l}^{(\mathrm{A2A})}[t]+r_{l, i}^{(\mathrm{A2G})}[t]}, & \text{if } l\neq i.
+\end{cases}
+\label{eq:rtx_def}
+\end{align}
+Therefore, given $\beta_i[t]$, the end-to-end achievable transmission rate is calculated as:
+\begin{equation}
+    R_i^\mathrm{tx}[t] = \alpha_i[t] B_\mathrm{tot} r_{i, \beta_i[t]}^{\mathrm{tx}}[t].
+\end{equation}
+
+\subsection{Pilot's Viewing Model}
+We model the pilot's viewing direction in spherical coordinates by the azimuth and elevation angles, denoted by $\psi_i^\mathrm{P}[t]$ and $\varphi_i^\mathrm{P}[t]$, respectively.
+Following \cite{Aerial360}, the viewing direction is biased toward the UAV heading and slightly downward, while being approximately symmetric in the azimuth plane.
+
+The azimuth angle of pilot $i$ at slot $t$ is modeled as:
+\begin{equation}
+    \psi^\mathrm{P}_i[t] \sim \mathrm{Normal}\!\left(\psi^\mathrm{H}_i[t], \sigma_\psi\right),
+\end{equation}
+where $\psi^\mathrm{H}_i[t]\in(-180^\circ, 180^\circ]$ is the azimuth angle of the UAV heading.
+The standard deviation $\sigma_\psi$ is chosen so that $\psi^\mathrm{P}_i[t]$ lies within $[\psi^\mathrm{H}_i[t]-\psi_\sigma,\ \psi^\mathrm{H}_i[t]+\psi_\sigma]$ with probability $0.95$, where $\psi_\sigma$ is a design parameter.
+
+The elevation angle of pilot $i$ at slot $t$ is given by:
+\begin{align}
+\varphi_i^\mathrm{P}[t] =\ & \varphi_i^\mathrm{H}[t], \quad  \text{with probability } p_\mathrm{v},\\
+\varphi_i^\mathrm{P}[t] \sim\ &\mathrm{Normal}\!\left( \varphi_i^\mathrm{H}[t]+\dfrac{\varphi^\mathrm{U}_\sigma+\varphi^\mathrm{D}_\sigma}{2}, \sigma_\varphi \right), \nonumber\\ 
+& \text{with probability } 1-p_\mathrm{v},
+\end{align}
+where $\varphi_i^\mathrm{H}[t]\in[-90^\circ, 90^\circ]$ is the elevation angle of the UAV heading, and $\varphi^\mathrm{U}_\sigma\in[0,90^\circ]$ and $\varphi^\mathrm{D}_\sigma\in[-90^\circ,0]$ control the upward and downward spreads, respectively.
+The standard deviation $\sigma_\varphi$ is set such that the $95\%$ coverage interval approximately matches $[\varphi^\mathrm{D}_\sigma,\ \varphi^\mathrm{U}_\sigma]$.
+If a sampled viewing angle falls outside the valid range, we wrap $\psi_i^\mathrm{P}[t]$ to $(-180^\circ,180^\circ]$ and truncate $\varphi_i^\mathrm{P}[t]$ to $[-90^\circ,90^\circ]$.
+We assume that only the probabilistic viewing model above is known, while the instantaneous viewing direction is not observed.
+
+\subsection{Video Encoding}
+The $360^\circ$ video captured by each UAV is spatially segmented into $M\times N$ tiles \cite{Hosseini2016DivideConquer}, where $M$ and $N$ denote the numbers of tiles in the longitudinal and lateral directions, respectively.
+Let $\mathcal{M}=\{1,\ldots,M\}$ and $\mathcal{N}=\{1,\ldots,N\}$ be the corresponding index sets.
+Given the pilot's viewing direction at slot $t$, the field of view (FoV) is modeled as a fixed-size rectangular window of $M'\times N'$ tiles.
+Let $\mathcal{F}_i[t]\subseteq \mathcal{M}\times\mathcal{N}$ denote the FoV tile set for pilot $i$ at slot $t$, so that $|\mathcal{F}_i[t]|=M'N'$.
+
+Let $\mathcal{Q}=\{q_{\min},\ldots,q_{\max}\}$ denote the set of available quantization parameter (QP) levels, and let $q_{i,m,n}[t]\in\mathcal{Q}$ be the QP assigned to tile $(m,n)\in\mathcal{M}\times\mathcal{N}$ of UAV $i$ at slot $t$.
+Using a content-fitted two-term exponential rate model, the required bitrate of tile $(m,n)$ is approximated as:
+\begin{align}
+b_{i,m,n}[t]
+\approx \frac{1}{MN}\Bigl(A\,e^{-B q_{i,m,n}[t]} + C\,e^{-D q_{i,m,n}[t]}\Bigr),
+\label{eq:tile_bitrate_qp}
+\end{align}
+where $A, B, C,$ and $D$ are fitting parameters.
+The total required bitrate for UAV $i$ at slot $t$ is then:
+\begin{align} 
+R_i^\mathrm{req}[t] = \sum_{m \in \mathcal{M}}\sum_{n \in \mathcal{N}} b_{i,m,n}[t]. 
+\end{align}
+In line with the viewing model in Section~II-C, the proposed encoding policy is viewport-distribution-aware: tiles with a higher probability of falling inside the FoV are assigned finer QP levels based on the probabilistic viewport model.
+
+
+\subsection{QoE Metric}
+We quantify the QoE of pilot $i$ at slot $t$ using four components: FoV utility, temporal jitter, spatial jitter, and stall penalty.
+We first define the successful-transmission indicator as:
+\begin{align}
+    \mathbf{1}_i^\mathrm{succ}[t] \triangleq
+    \begin{cases}
+        1, & \text{if } R^\mathrm{tx}_i[t] \ge R_i^\mathrm{req}[t],\\
+        0, & \text{otherwise}.
+    \end{cases}
+\end{align}
+The FoV utility is defined as:
+\begin{align}
+U_i[t] \triangleq
+\mathbf{1}_i^\mathrm{succ}[t]\,
+\ln\!\left(
+\frac{1}{|\mathcal{F}_i[t]|}
+\sum_{(m, n) \in \mathcal{F}_i[t]}
+\frac{b_{i, m, n}[t]}{b_\mathrm{ref}}
+\right),
+\end{align}
+where $b_{\mathrm{ref}}$ is the tile bitrate corresponding to the coarsest QP level $q_{\max}$.
+
+The temporal jitter penalty is measured by the variation of FoV utility across consecutive slots:
+\begin{align}
+J_i^\mathrm{tmp}[t] \triangleq
+\begin{cases}
+0, & t=1,\\[1mm]
+\mathbf{1}_i^\mathrm{succ}[t-1]\mathbf{1}_i^\mathrm{succ}[t]\left|U_i[t]-U_i[t-1]\right|, & t\ge 2.
+\end{cases}
+\end{align}
+The spatial jitter penalty captures the quality variance within the FoV:
+\begin{align}
+J_i^\mathrm{sp}[t]
+\triangleq
+\mathbf{1}_i^\mathrm{succ}[t]\,
+\operatorname{Var}_{(m, n)\in\mathcal{F}_i[t]}
+\!\left(
+  \ln\frac{b_{i, m, n}[t]}{b_\mathrm{ref}}
+\right).
+\end{align}
+
+The overall QoE is then given by:
+\begin{align}
+\mathrm{QoE}_i[t]
+\triangleq\ &
+w^\mathrm{util} U_i[t]
+- w^\mathrm{tmp} J_i^\mathrm{tmp}[t]
+- w^\mathrm{sp} J_i^\mathrm{sp}[t] \nonumber\\
+&{} - S\bigl(1-\mathbf{1}_i^\mathrm{succ}[t]\bigr),
+\end{align}
+where $w^\mathrm{util}$, $w^\mathrm{tmp}$, $w^\mathrm{sp}$, and $S$ weight the utility, temporal jitter, spatial jitter, and stall components, respectively.
+
+\subsection{Problem Formulation}
+The objective is to maximize the total QoE of all ground pilots over $T$ time slots. For this objective, mode selection, UAV relay selection, time allocation, and video quality selection need to be conducted appropriately. Thus, the optimization problem is formulated as follows:
+\begin{align}
+\tag{P1}\label{prob:P1}
+    &\max_{\substack{\alpha_{i}[t], \beta_{i}[t], q_{i, m, n}[t]}}\quad \mathbb{E}\left[\sum_{i\in\mathcal{I}}\sum_{t\in\mathcal{T}}\mathrm{QoE}_i[t]\right]\nonumber\\
+    \mathrm{s.t.} \quad& \eqref{eq:resource_const1},\nonumber\\
+    &\alpha_{i}[t]\in[0, 1], \quad \forall i\in\mathcal{I}, \forall t\in\mathcal{T},\label{eq:resource_const2}\\
+    & \beta_{i}[t]\in\mathcal{I}, \quad \forall i\in\mathcal{I},\forall t\in\mathcal{T},\\
+    & q_{i, m, n}[t]\in\mathcal{Q}, \quad  \forall i\in\mathcal{I},  \forall m\in\mathcal{M}, \forall n\in\mathcal{N},\forall t\in\mathcal{T},
+\end{align}
+where $\mathbb{E}[\cdot]$ denotes the expectation taken over the stochastic wireless channels and the pilot’s viewing direction. The statistical models of both processes are assumed known, while their instantaneous realizations are unknown at the decision time.
+Since only imperfect and one-slot delayed CSI is available when making decisions, the resulting problem is a stochastic mixed-integer nonlinear program with temporal coupling, which is computationally challenging to solve exactly.
+
+\section{Proposed Method}
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.5\textwidth]{figure/algorithm.pdf}
+    \caption{System architecture of the considered multi-UAV streaming framework with a coordinator UAV for forwarding selection and slot-level scheduling. Here, $o'[t]=(U_i[t-1],\,\mathbf{1}_i^\mathrm{succ}[t-1])$. Each UAV delivers a $360^\circ$ video stream to its associated ground pilot either directly over an A2G link or via two-hop relaying over A2A and A2G links.}
+    \label{fig:algorithm}
+\end{figure}
+
+We propose a three-stage approach consisting of: (i) forwarding selection, (ii) resource allocation, and (iii) QP selection to tackle \eqref{prob:P1} under delayed and imperfect CSI.
+In \eqref{prob:P1}, QoE is dominated by the stall penalty incurred when $R_i^{\mathrm{tx}}[t] < R_i^{\mathrm{req}}[t]$.
+With delayed and imperfect CSI, NLoS A2G links cause deep rate outages; thus Stages (i)–(ii) stabilize the end-to-end service rate via forwarding selection and per-stream time sharing, and Stage (iii) adapts the encoding rate to the predicted service rate while controlling temporal/spatial jitter.
+
+
+\subsection{Forwarding Selection}
+Under a causal information constraint with imperfect and delayed CSI, the coordinator selects the forwarding decision $\beta_i[t]$ at the beginning of slot $t$ based on the information available up to slot $t\!-\!1$.
+For each stream $i$, we first search over relay candidates $l\in\mathcal{I}\setminus\{i\}$, where choosing $l$ corresponds to two-hop relaying via UAV $l$.
+The direct A2G option is represented separately by $l=i$ and is compared with the best relay candidate.
+Exploiting temporal correlation, we compute $\tilde r_{i,l}^{\mathrm{tx}}[t]$ using the current geometry and the one-slot delayed channel estimates. Specifically, the stochastic propagation components at slot $t$ are approximated by their latest available estimates obtained in slot $t\!-\!1$.
+First, the relay candidate for stream $i$ is selected greedily as:
+\begin{equation} 
+l_i^\mathrm{c}[t] = \arg\max_{l\in\mathcal{I}\setminus\{i\}} \ \tilde r_{i, l}^{\mathrm{tx}}[t]. 
+\end{equation}
+Then, the forwarding node is selected by comparing the direct option and the relay candidate:
+\begin{align}
+\hat\beta_i[t] = 
+\begin{cases}
+ i, & \text{if } \tilde r_{i, i}^\mathrm{tx}[t] \ge \tilde r_{i, l_i^\mathrm{c}[t]}^{\mathrm{tx}}[t],\\
+ l_i^\mathrm{c}[t], & \text{otherwise}.
+\end{cases}
+\end{align}
+
+
+\subsection{Time Allocation}
+To achieve high QoE, it is crucial to avoid video stalls and temporal jitter, which requires a sufficiently stable end-to-end throughput for all streams.
+Given delayed CSI, aggressive per-slot optimization of $\alpha_i[t]$ can be brittle to prediction errors; uniform time sharing provides a predictable service rate and simplifies the subsequent online encoding adaptation.
+Given the forwarding decision $\hat\beta_i[t]$, we allocate resources uniformly across the $I$ streams in each slot.
+Here, $\hat\alpha_i[t]$ denotes the resource allocation decision adopted in this section, and the resulting $R_i^{\mathrm{tx}}[t]$ is given by:
+\begin{align}
+    \hat\alpha_i[t] = & \ 1/I, \\
+    \tilde R_i^\mathrm{tx}[t] = & \ B_\mathrm{tot}\tilde r_{i, \hat\beta_i[t]}^\mathrm{tx}[t]/I.
+\end{align}
+
+\subsection{IPPO for Video Streaming}
+Given this fixed scheduling decision, the per-tile QP selection for each $360^\circ$ video does not directly affect the radio resources of other streams.
+Meanwhile, due to delayed CSI and stochastic propagation fluctuations, uncertainty exists at the decision time; thus, each agent needs to adapt its encoding policy based on locally observable information.
+Accordingly, we adopt independent reinforcement learning (IRL) to learn per-UAV adaptation policies.
+We employ IPPO as a stable on-policy method for stochastic and partially observed environments \cite{de2020independent}.
+
+\subsubsection{Observation (State Representation)}
+Each agent receives only a partial local observation $o_i[t]$ at slot $t$, which is defined as:
+\begin{align}
+o_i[t] \triangleq \bigl(
+& d_{i,i}^{\mathrm{A2G}}[t],\ 
+\theta_{i,i}[t],\ 
+d_{l_i^\mathrm{c}[t], i}^{\mathrm{A2G}}[t],\ 
+\theta_{l_i^\mathrm{c}[t], i}[t],\ 
+d_{i, l_i^\mathrm{c}[t]}^{\mathrm{A2A}}[t],\nonumber\\
+& \tilde R_i^\mathrm{tx}[t],\ 
+\delta_{i, \hat\beta_i[t]},\ 
+U_i[t-1],\ 
+\mathbf{1}_i^{\mathrm{succ}}[t-1]
+\bigr),
+\label{eq:obs_def}
+\end{align}
+where $\delta_{i, j}$ is Kronecker delta ($\delta_{i, j}=1$ if $i=j$).
+This observation consists of geometric features and the predicted throughput under one-slot delayed CSI, along with the previous-slot QoE-related feedback. 
+
+\subsubsection{Action}
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.35\textwidth]{figure/360_degree_video.pdf}
+    \caption{Region-based bi-level QP assignment on the equirectangular projection. The agent selects an inner rectangular region (controlled by azimuth/vertical widths) and assigns QP levels $q_i^\mathrm{in}[t]$ and $q_i^\mathrm{out}[t]$ to inner/outer tiles, respectively.}
+    \label{fig:360_degree_video}
+\end{figure}
+
+In principle, PPO can be applied to select the QP of every tile, i.e., $\{q_{i,m,n}[t]\}_{m\in\mathcal{M},\,n\in\mathcal{N}}$.
+However, directly optimizing per-tile QPs leads to an excessively large action space of size $|\mathcal{Q}|^{MN}$, which is impractical for IRL.
+To reduce the action dimension while preserving the ability to prioritize the pilot's likely viewing region, we adopt a region-based bi-level QP assignment as illustrated in Fig.~\ref{fig:360_degree_video}.
+
+Specifically, we partition the $M\times N$ tiled video into two regions: an inner region and an outer region.
+The inner region is defined as a rectangular window on the equirectangular projection centered at a reference point, and its size is controlled by three width parameters: the azimuth half-width $w_i^{\mathrm{azi}}[t]\in\{0,\ldots, N/2\}$, the upward vertical width $w_i^{\mathrm{up}}[t]\in\{0,\ldots, M/2\}$, and the downward vertical width $w_i^{\mathrm{down}}[t]\in\{0,\ldots, M/2\}$.
+In addition, the agent selects two QP levels: $q_i^{\mathrm{in}}[t]\in\mathcal{Q}$ for tiles inside the inner region and $q_i^{\mathrm{out}}[t]\in\mathcal{Q}$ for tiles outside.
+Accordingly, the action of UAV agent $i$ at slot $t$ is defined as:
+\begin{align}
+a_i[t] \triangleq \Bigl(w_i^{\mathrm{azi}}[t],\, w_i^{\mathrm{up}}[t],  w_i^{\mathrm{down}}[t],  q_i^{\mathrm{in}}[t],  q_i^{\mathrm{out}}[t]\Bigr).
+\end{align}
+
+\subsubsection{Reward}
+At slot $t$, the environment returns a per-agent reward based on the QoE. 
+To discourage assigning lower quality to the inner region than to the outer region, we augment the QoE with an additional penalty term:
+\begin{equation}
+    r_i[t]
+    \triangleq \mathrm{QoE}_i[t]
+    - w^{\mathrm{qp}}\max\Bigl(q_i^{\mathrm{in}}[t]-q_i^{\mathrm{out}}[t],  0\Bigr),
+    \label{eq:reward_def}
+\end{equation}
+where $w^{\mathrm{qp}}\ge 0$ is the penalty weight.
+
+\section{Experimental Results}
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.4\textwidth]{figure/sar_movement.pdf}
+    \caption{Representative SAR mobility patterns used in simulations: (a) ESS, where each UAV follows an expanding-square trajectory from a random start point, and (b) TS, where each UAV moves straight from one boundary to the opposite boundary.}
+    \label{fig:sar_movement}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Simulation parameters (symbols and values).}
+\label{tab:sim_param}
+\begin{tabular}{ll ll}
+\hline
+\textbf{Param} & \textbf{Value} &
+\textbf{Param} & \textbf{Value} \\
+\hline
+$\Delta t$ & $1$ s &
+$M\times N$ & $18\times 36$ \\
+$T$ & $200$ &
+$M'\times N'$ & $10\times 10$ \\
+$I$ & $4$ &
+$(q_{\min}, q_{\max})$ & $(30, 50)$ \\
+$B_\mathrm{tot}$ & $9$ MHz &
+$\psi_\sigma$ & $100^\circ$ \\
+$f_c$ & $2.0$ GHz &
+$p_{\mathrm{v}}$ & $0.2$ \\
+$d_{\min}$ & $10$ m &
+$\varphi_\sigma^{\mathrm{U}}$ & $10^\circ$ \\
+$S_{\mathrm{tx}}$ & $10$ mW/MHz &
+$\varphi_\sigma^{\mathrm{D}}$ & $-70^\circ$ \\
+$F^{(\mathrm{A2G})}$ & $5$ dB &
+$w^{\mathrm{util}}$ & $1.0$ \\
+$F^{(\mathrm{A2A})}$ & $9$ dB &
+$w^{\mathrm{tmp}}$ & $0.4$ \\
+$(a_{\mathrm{LoS}}, b_{\mathrm{LoS}})$ & $(12.08, 0.11)$ &
+$w^{\mathrm{sp}}$ & $1.0$ \\
+$z_i^\mathrm{UAV}[t]$ & $[90, 110]$ m &
+$S$ & $15.0$ \\
+$d_{\mathrm{corr}}^{\mathrm{LoS}}$ & $50$ m &
+$w^{\mathrm{qp}}$ & $0.1$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Simulation Setup}
+We consider two $360^\circ$ video contents, Chicago (daytime) and Miami (evening).
+The tile–bitrate model in \eqref{eq:tile_bitrate_qp} is fitted separately for the two contents.
+We place the UAVs and ground pilots in a $1000 \mathrm{m}\times 1000 \mathrm{m}$ square area.
+The ground-pilot locations are randomly generated at the beginning of each episode.
+As representative SAR mobility patterns, we emulate track-line search (TS) and expanding square search (ESS) \cite{sar_movement}, as illustrated in Fig.~\ref{fig:sar_movement}. In both patterns, the UAV speed is fixed at $5 \mathrm{m/s}$.
+For each setting, we train and evaluate the policies under five independent random seeds, and report the mean and 95\% confidence interval across seeds.
+Unless otherwise stated, the parameters follow Table~\ref{tab:sim_param}.
+
+We compare the proposed method with the following four schemes:
+\emph{(i) Non-Relay} disables relaying by forcing the direct A2G link for all streams.
+\emph{(ii) Max-Min-Throughput} replaces the uniform resource-fraction allocation with a max--min throughput allocation that maximizes the minimum end-to-end transmission rate across streams.
+\emph{(iii) Tile-Uniform-QP} assigns the same QP to all tiles.
+\emph{(iv) Greedy Uniform-QP}: selects a uniform QP such that the required bitrate does not exceed a safety margin of the predicted throughput, i.e., $R_i^{\mathrm{req}}[t]\le \kappa \tilde R_i^{\mathrm{tx}}[t]$, where $\kappa\in(0,1]$.
+
+Shadowing parameters and correlation distances depend on the LoS/NLoS state. For LoS ($s_{u,v}[t]=1$), we use $(\mu_{1},\sigma_{1},d_{\mathrm{corr}}^{\mathrm{SF}})=(1.6,\sqrt{3.0},37\,\mathrm{m})$, and for NLoS ($s_{u,v}[t]=0$), we use $(\mu_{0},\sigma_{0},d_{\mathrm{corr}}^{\mathrm{SF}})=(23.0,\sqrt{8.0},50\,\mathrm{m})$.
+
+We train the IPPO agents using PPO with a recurrent policy. The actor and critic share a two-layer MLP with 128 hidden units per layer followed by a one-layer GRU. We adopt standard PPO hyperparameters (e.g., $\gamma=0.99$, $\lambda=0.97$, 4 epochs with 4 mini-batches, clipping parameter $0.3$), and linearly anneal the learning rates and entropy coefficient during training. 
+The source code is available upon request.
+
+\subsection{Baseline QoE Comparison}
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.45\textwidth]{figure/baseline_qoe.pdf}
+    \caption{Average QoE comparison across two video contents (Chicago/Miami) and two mobility patterns (TS/ESS). We compare the proposed method with four methods.}    
+    \label{fig:baseline_qoe}
+    \end{figure}
+
+Fig.~\ref{fig:baseline_qoe} compares the average QoE of the proposed method and the four reference schemes.
+The proposed method achieves the highest QoE in all four settings.
+Across scenarios, Miami yields higher QoE than Chicago for all methods.
+This is because the content-dependent bitrate--QP characteristics lead to different required transmission rates even under the same wireless conditions.
+Regarding mobility, TS yields lower QoE than ESS in our simulations, indicating that TS constitutes a more challenging setting under the considered parameters.
+
+\subsection{QoE Component}
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=0.45\textwidth]{figure/qoe_component.pdf}
+    \caption{QoE component breakdown under the Chicago-TS setting for the proposed method and four baselines. Each component is reported as its weighted contribution using the baseline weights.}
+    \label{fig:qoe_component}
+\end{figure}
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width=\textwidth]{figure/sensitivity_analysis.pdf}
+    \caption{Sensitivity analysis under the Chicago-TS setting: QoE versus (a) the number of UAVs $I$, (b) temporal jitter penalty weight $w_{\mathrm{tmp}}$, (c) spatial jitter penalty weight $w_{\mathrm{sp}}$, and (d) stall penalty $S$. }
+    \label{fig:sensitivity_analysis}
+\end{figure*}
+
+Fig.~\ref{fig:qoe_component} decomposes and compares the QoE under the Chicago-TS setting in terms of the utility reward, temporal penalty, spatial penalty, and stall penalty. Each component in the figure represents its weighted contribution using the baseline weights.
+
+From the results, we can find that the proposed method achieves the highest QoE. While Greedy-QP and Max-Min-Throughput obtain a higher utility reward than the proposed method, they incur substantially larger stall penalties, which dominate the overall QoE degradation. Consequently, the utility gain is offset by increased stalls, and the resulting QoE remains below that of the proposed method.
+
+
+\subsection{Sensitivity Analysis}
+We also evaluate the robustness of the proposed framework to key system and QoE-model parameters under the Chicago-TS setting.
+We vary (i) the number of UAVs $I$ and (ii) the QoE-penalty weights $(w^{\mathrm{tmp}}, w^{\mathrm{sp}}, S)$ one at a time while keeping the others at their baseline values, and plot the resulting mean QoE in Fig.~\ref{fig:sensitivity_analysis}.
+
+\textbf{Scaling with the number of UAVs.}
+To isolate the effect of relay diversity, we scale the total bandwidth proportionally to $I$ and vary $I\in\{3,4,5\}$, keeping the average per-UAV bandwidth fixed.
+As $I$ increases, relay-enabled schemes achieve higher QoE, whereas \emph{Non-Relay} shows no clear upward trend.
+This indicates that a larger relay candidate set increases the probability of finding favorable two-hop routes, thereby stabilizing end-to-end throughput.
+
+\textbf{Robustness to QoE-penalty weights.}
+We next vary the penalty weights $w^{\mathrm{tmp}}$, $w^{\mathrm{sp}}$, and $S$.
+Although the absolute QoE values naturally vary with the weight configurations, the proposed method remains consistently competitive across a wide range of penalty settings.
+In particular, increasing the stall penalty $S$ amplifies the performance gap over \emph{Non-Relay}, highlighting the benefits of relay-assisted transmission and online adaptation under stricter stall avoidance requirements.
+
+\section{Conclusion}
+We investigated infrastructure-less multi-UAV immersive $360^\circ$ FPV video streaming in disaster scenarios with delayed and imperfect CSI.
+We proposed a three-stage framework consisting of coordinator-assisted forwarding selection, slot-level time allocation, and distributed IPPO-based online video adaptation, and formulated a QoE-driven stochastic optimization capturing utility, temporal/spatial quality jitter, and stall penalties.
+Simulations with SAR mobility patterns and real $360^\circ$ video content show QoE improvements over relay-free and non-adaptive baselines. %, mainly by reducing stall events.
+Sensitivity studies suggest that the learned policies are robust to key parameters and can further benefit from relay diversity as the number of UAVs increases.
+
+
+\bibliographystyle{IEEEtran} 
+\bibliography{refs}
+\vspace{12pt}
+
+%\section*{Appendix: Video Sources}
+%The YouTube video IDs of the aerial 360$^\circ$ videos used in our experiments are listed below (accessed on 2026-01-04):
+%\begin{itemize}
+%\item Chicago: \href{https://www.youtube.com/watch?v=IfQ7Bjg823M}{IfQ7Bjg823M}
+%\item Miami:   \href{https://www.youtube.com/watch?v=xI1ft3sCH2Y}{xI1ft3sCH2Y}
+%
+%\end{itemize}
+
+\end{document}
+
+% Given the forwarding decision $\hat\beta_i[t]$, we allocate RBs to stabilize the per-stream throughput by maximizing the minimum achievable rate across streams as follows:
+% \begin{align}
+% \tag{P2}\label{prob:P2}
+% \begin{aligned}
+% \max_{\{\alpha_i[t]\},\,R_{\min}[t]}\quad & R_{\min}[t] \\
+% \mathrm{s.t.}\quad
+% & \alpha_i[t]\,B\,\tilde r_{i,\,\hat\beta_i[t]}^{\mathrm{tx}}[t] \ge R_{\min}[t], \quad \forall i\in\mathcal{I},\\
+% & \sum_{i\in\mathcal{I}} \alpha_i[t] \le 1,\\
+% & \alpha_i[t] \ge 0, \quad \forall i\in\mathcal{I},
+% \end{aligned}
+% \end{align}
+% where $R_{\min}[t]$ represents the bottleneck achievable end-to-end throughput across all streams at slot $t$. Problem \eqref{prob:P2} is a linear program, and its optimal solution admits a closed-form expression. The optimal solutions are given by:
+% \begin{align}
+%     \hat\alpha_i[t] =\frac{1/\tilde r_{i,\,\hat\beta_i[t]}^\mathrm{tx}[t]}{\sum_{j\in\mathcal{I}}(1/\tilde r_{j,\,\hat\beta_j[t]}^\mathrm{tx}[t])}, \label{eq:alpha_closed_form}\\
+%     \tilde R_{\min}[t]=\frac{B}{\sum_{j\in\mathcal{I}}(1/\tilde r_{j,\,\hat\beta_j[t]}^\mathrm{tx}[t])}.
+% \end{align}

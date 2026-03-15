@@ -1,6 +1,6 @@
 import math
 import warnings
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional, Tuple, Union
 
 import numpy as np
 
@@ -81,7 +81,7 @@ def _spectral_efficiency_from_snr(snr: float) -> float:
 
 
 def _rate_from_spectral_efficiency(
-    spectral_efficiency: np.ndarray | float,
+    spectral_efficiency: Union[np.ndarray, float],
     total_bandwidth: float,
 ) -> np.ndarray:
     return float(total_bandwidth) * np.asarray(spectral_efficiency, dtype=np.float64)

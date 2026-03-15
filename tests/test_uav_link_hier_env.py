@@ -51,6 +51,7 @@ def _make_args(
         total_bandwidth=20.0e6,
         uav_tx_power_mw=100.0,
         scenario_name="chicago",
+        bitrate_profile="scene3",
         min_rate_margin=5.0,
         weight_temp_jit=0.4,
         weight_space_jit=1.0,

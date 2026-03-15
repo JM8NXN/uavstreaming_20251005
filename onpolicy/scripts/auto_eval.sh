@@ -25,7 +25,7 @@ case "${env}" in
 esac
 
 # 学習時に使った重み・プロファイル（ログのサブディレクトリにも反映されている想定）
-bitrate_profile="chicago"
+bitrate_profile="scene3"
 weight_space_jit="0.1"
 weight_temp_jit="0.1"
 

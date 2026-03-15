@@ -434,8 +434,9 @@ def get_config():
         help="UAV transmit power in mW.")
     parser.add_argument("--min_rate_margin", type=float, default=5.0,
         help="the carrier frequency.")
-    parser.add_argument("--bitrate_profile", type=str, default="chicago",
-        choices=["chicago", "miami"], help="the bitrate profile.")
+    parser.add_argument("--bitrate_profile", type=str, default="scene3",
+        choices=["scene3", "scene4", "scene5"],
+        help="QP/bitrate lookup table profile used by the UAV video model.")
     # parser.add_argument("--hotspot_pattern_mode", type=str, default="mix",
     #     choices=["es", "ts", "mix"], help="the movement pattern of UAV.")
     parser.add_argument("--weight_space_jit", type=float, default=1.0,
