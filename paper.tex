@@ -73,11 +73,11 @@ The elevation angle (in degrees) between UAV $i$ and pilot $j$ is
     \theta_{i,j}[t] = (180/\pi)\arcsin\!\left(z_i^\mathrm{UAV}[t]/d_{i,j}^\mathrm{A2G}[t]\right). \label{eq:theta}
 \end{equation}
 
-Within each slot, we use a continuous orthogonal resource-sharing abstraction. Let $B_\mathrm{tot}$ denote the total system bandwidth. Stream $i$ is assigned a normalized resource share $\alpha_i[t]\in[0,1]$ over the slot, subject to
+Within each slot, we use a continuous orthogonal resource-sharing abstraction. Let $B_\mathrm{tot}$ denote the total system bandwidth. Stream $i$ is first assigned a normalized end-to-end resource share $\alpha_i[t]\in[0,1]$ over the slot, subject to
 \begin{equation}
     \sum_{i\in\mathcal{I}}\alpha_i[t]\le 1,\quad \forall t\in\mathcal{T}. \label{eq:resource_const1}
 \end{equation}
-This abstraction can be interpreted as OFDMA-style orthogonal access with continuous time-sharing fractions rather than explicit RB-level scheduling. Let $\beta_i[t]\in\mathcal{I}$ denote the forwarding node selected for stream $i$ in slot $t$. If $\beta_i[t]=i$, UAV $i$ transmits directly to pilot $i$. If $\beta_i[t]=i'\neq i$, UAV $i$ first sends the stream to UAV $i'$ over an A2A link and UAV $i'$ forwards it to pilot $i$ over an A2G link.
+This abstraction can be interpreted as OFDMA-style orthogonal access with continuous time-sharing fractions rather than explicit RB-level scheduling. The quantity $\alpha_i[t]$ represents the total share reserved for stream $i$ across its end-to-end path within slot $t$. Let $\beta_i[t]\in\mathcal{I}$ denote the forwarding node selected for stream $i$ in slot $t$. If $\beta_i[t]=i$, UAV $i$ transmits directly to pilot $i$. If $\beta_i[t]=i'\neq i$, UAV $i$ first sends the stream to UAV $i'$ over an A2A link and UAV $i'$ forwards it to pilot $i$ over an A2G link; in this case, the stream-level share $\alpha_i[t]$ is further partitioned internally between the two hops as described in Section II-B3.
 
 \subsection{Communication Model}
 We assume that current node positions are available through localization, whereas shadowing and LoS/NLoS realizations are observed only with a one-slot delay because of estimation and feedback latency. To capture mobility-induced temporal correlation, we follow a spatial-consistency-inspired model based on 3GPP-style correlation distances \cite{TR38901} and approximate the large-scale state evolution using a first-order Markov model \cite{Boban}.
@@ -142,7 +142,7 @@ and the shadowing evolves according to the Gauss-Markov recursion \cite{Noureddi
 where $\xi_{u,v}[t]\sim\mathrm{Normal}(0,1)$.
 
 \subsubsection{End-to-End Transmission Rate}
-For relay transmission, UAV $l$ performs decode-and-forward relaying. We assume half-duplex relaying and allow the resource assigned to stream $i$ to be optimally split between the A2A hop and the forwarding A2G hop. Under these assumptions, the end-to-end spectral efficiency for stream $i$ with forwarding node $l$ is
+For relay transmission, UAV $l$ performs decode-and-forward relaying. We assume half-duplex relaying and allow the end-to-end resource share assigned to stream $i$, namely $\alpha_i[t]$, to be optimally split between the A2A hop and the forwarding A2G hop whenever $l\neq i$. Under these assumptions, the end-to-end spectral efficiency for stream $i$ with forwarding node $l$ is
 \begin{align}
 r_{i,l}^{\mathrm{tx}}[t] =
 \begin{cases}
@@ -152,7 +152,7 @@ r_{i,i}^{(\mathrm{A2G})}[t], & \text{if } l=i,\\[1mm]
 \end{cases}
 \label{eq:rtx_def}
 \end{align}
-where the second line is the harmonic mean form induced by half-duplex DF relaying with optimal intra-path resource partitioning between the two hops. The achieved transmission rate under resource share $\alpha_i[t]$ is
+where the second line is the harmonic mean form induced by half-duplex DF relaying with optimal intra-path resource partitioning between the two hops. Hence, $r_{i,l}^{\mathrm{tx}}[t]$ already absorbs the optimal internal split of the stream-level share across the relay path. The achieved transmission rate under end-to-end resource share $\alpha_i[t]$ is
 \begin{equation}
 R_i^\mathrm{tx}[t]=\alpha_i[t]B_\mathrm{tot}r_{i,\beta_i[t]}^{\mathrm{tx}}[t].
 \end{equation}
