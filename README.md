@@ -105,6 +105,7 @@ Representative shell-script entrypoints:
 - `tile_split_mode`: `split` for tile-wise encoding or `no_split` for single-QP encoding
 - `link_selection_mode`: `greedy_best` for heuristic link selection or `rl_top2` for hierarchical RL-based selection
 - `link_candidate_count`: number of relay candidates exposed when `link_selection_mode=rl_top2`
+- `use_mappo_for_link_selection`: when used with `rl_top2`, enables a centralized critic only for the link-selection stage; allocator and QP stages stay decentralized
 - `alpha_min`, `alpha_bins`, `alpha_max`: discrete action range for the allocator agent in `alpha_fairness`
 
 See [onpolicy/config.py](onpolicy/config.py) for the full argument list.
@@ -122,7 +123,7 @@ The CLI accepts many combinations, but [onpolicy/scripts/train/train_uav.py](onp
 
 - `rl_top2` currently supports only discrete `rmappo`
 - `rl_top2` requires `link_candidate_count >= 1`
-- `rl_top2` requires centralized-V to be disabled
+- `rl_top2` ignores the global `use_centralized_V` runner setting; use `--use_mappo_for_link_selection` to enable only-link CTDE
 - `alpha_fairness` supports only `rmappo`, `lagppo`, `lagppo_continuous`, `idqn`, `dqn`, and `sac_discrete`
 - `sac_continuous` is not supported with `alpha_fairness`
 - For `rmappo`, `lagppo`, and `lagppo_continuous` in `alpha_fairness`, centralized-V must be disabled
@@ -179,7 +180,7 @@ python onpolicy/scripts/train/train_uav.py \
 Verified test command:
 
 ```bash
-PYTHONPATH=. pytest -q tests/test_uav_link_scheduler.py tests/test_uav_link_hier_env.py
+PYTHONPATH=. pytest -q tests/test_uav_link_scheduler.py tests/test_uav_link_hier_env.py tests/test_uav_runner_hier_seq.py
 ```
 
 These tests cover:

@@ -76,6 +76,7 @@ def test_link_obs_matches_geometry():
     obs = env.reset_link()
 
     assert obs.shape == (env.n_uavs, 11)
+    assert env.share_observation_space[0].shape == (env.n_uavs * env.link_obs_dim,)
     cand0 = int(env.relay_candidates[0, 0])
     cand1 = int(env.relay_candidates[0, 1])
     expected = np.array(
@@ -189,7 +190,7 @@ def test_stage_rewards_match_final_qoe(env_cls, tile_split_mode, qp_actions):
     env = env_cls(_make_args(tile_split_mode=tile_split_mode, time_allocation_mode="alpha_fairness"))
     _ = env.reset_link()
     alloc_obs = env.step_link([[0] for _ in range(env.n_uavs)])
-    assert alloc_obs.shape == (5 * env.n_uavs,)
+    assert alloc_obs.shape == env.observation_space[env.alloc_agent_idx].shape
     qp_obs = env.step_allocator([0])
     assert qp_obs.shape == (env.n_uavs, env._qp_obs_dim)
 
@@ -225,7 +226,7 @@ def test_residual_allocator_stage_reports_share_stats(time_allocation_mode, allo
     _ = env.reset_link()
     alloc_obs = env.step_link([[0] for _ in range(env.n_uavs)])
 
-    assert alloc_obs.shape == (5 * env.n_uavs,)
+    assert alloc_obs.shape == env.observation_space[env.alloc_agent_idx].shape
 
     _ = env.step_allocator(allocator_action(env))
     stats = env.get_stats()
@@ -265,7 +266,7 @@ def test_target_rate_allocator_stage_shapes_and_stats(time_allocation_mode, allo
     _ = env.reset_link()
     alloc_obs = env.step_link([[0] for _ in range(env.n_uavs)])
 
-    assert alloc_obs.shape == (7 * env.n_uavs,)
+    assert alloc_obs.shape == env.observation_space[env.alloc_agent_idx].shape
 
     qp_obs = env.step_allocator(allocator_action(env))
     assert qp_obs.shape == (env.n_uavs, env._qp_obs_dim)

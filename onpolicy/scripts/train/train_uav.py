@@ -170,15 +170,19 @@ def main(args):
             "--link_selection_mode rl_top2."
         )
 
+    if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
+        raise ValueError("--use_mappo_for_link_selection is supported only with --link_selection_mode rl_top2.")
+
     if is_hier_link_mode:
         if int(all_args.link_candidate_count) < 1:
             raise ValueError("--link_candidate_count must be >= 1 when --link_selection_mode rl_top2 is enabled.")
         if all_args.algorithm_name != "rmappo":
             raise ValueError("--link_selection_mode rl_top2 currently supports only --algorithm_name rmappo.")
-        if all_args.use_centralized_V:
-            raise ValueError("--link_selection_mode rl_top2 requires --use_centralized_V=False.")
         if _is_continuous_action_algorithm(all_args) or is_sac or is_value_based:
             raise ValueError("--link_selection_mode rl_top2 currently supports only discrete rmappo.")
+        all_args.use_centralized_V = False
+        link_stage_name = "MAPPO" if all_args.use_mappo_for_link_selection else "IPPO"
+        print(f"[hier_link] link stage: {link_stage_name}, allocator/QP: independent critic.")
 
     if all_args.algorithm_name == "rmappo":
         print("u are choosing to use rmappo, we set use_recurrent_policy to be True")

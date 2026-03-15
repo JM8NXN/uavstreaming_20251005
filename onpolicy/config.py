@@ -484,6 +484,8 @@ def get_config():
         help="Link selection policy mode for UAV env. rl_top2 uses a configurable candidate count via --link_candidate_count.")
     parser.add_argument("--link_candidate_count", type=int, default=2,
         help="Number of relay candidates exposed to the hierarchical link-selection policy.")
+    parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
+        help="Enable a centralized critic only for the rl_top2 link-selection stage while keeping allocator/QP critics decentralized.")
     parser.add_argument("--alpha_min", type=float, default=1.0,
         help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
     parser.add_argument("--alpha_bins", type=int, default=21,

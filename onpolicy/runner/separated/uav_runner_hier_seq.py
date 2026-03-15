@@ -15,23 +15,22 @@ class UAVRunnerHierSeq(Runner):
     """Hierarchical runner for link -> optional allocator -> QP stages."""
 
     def __init__(self, config):
-        super(UAVRunnerHierSeq, self).__init__(config)
-
-        if self.use_centralized_V:
-            raise ValueError("Hierarchical link-selection mode requires --use_centralized_V=False.")
-
-        self.n_uavs = int(self.all_args.num_agents)
-        self.use_allocator_stage = self.all_args.time_allocation_mode in (
+        all_args = config["all_args"]
+        self.n_uavs = int(all_args.num_agents)
+        self.use_allocator_stage = all_args.time_allocation_mode in (
             "alpha_fairness",
             "residual_discrete",
             "residual_continuous",
             "target_rate_discrete",
             "target_rate_continuous",
         )
+        self._use_link_mappo = bool(getattr(all_args, "use_mappo_for_link_selection", False))
         self.link_agent_ids = list(range(self.n_uavs))
         self.alloc_agent_id = self.n_uavs if self.use_allocator_stage else None
         self.qp_agent_offset = self.n_uavs + (1 if self.use_allocator_stage else 0)
         self.qp_agent_ids = list(range(self.qp_agent_offset, self.qp_agent_offset + self.n_uavs))
+
+        super(UAVRunnerHierSeq, self).__init__(config)
 
         expected_agents = self.n_uavs * 2 + (1 if self.use_allocator_stage else 0)
         if self.num_agents != expected_agents:
@@ -60,6 +59,9 @@ class UAVRunnerHierSeq(Runner):
         for agent_ids in self._policy_groups:
             if len(agent_ids) > 1:
                 self._merged_group_buffers[tuple(agent_ids)] = self._make_merged_buffer(agent_ids)
+
+    def _use_centralized_v_for_agent(self, agent_id):
+        return self._use_link_mappo and agent_id in self.link_agent_ids
 
     @staticmethod
     def _space_signature(space):
@@ -123,13 +125,27 @@ class UAVRunnerHierSeq(Runner):
         master_id = agent_ids[0]
         args = Namespace(**vars(self.all_args))
         args.n_rollout_threads = self.n_rollout_threads * len(agent_ids)
-        share_obs_space = self.envs.share_observation_space[master_id] if self.use_centralized_V else self.envs.observation_space[master_id]
+        share_obs_space = self._get_agent_share_observation_space(master_id)
         return SeparatedReplayBuffer(
             args,
             self.envs.observation_space[master_id],
             share_obs_space,
             self.envs.action_space[master_id],
         )
+
+    def _build_group_share_obs(self, obs_batch, agent_ids):
+        obs_batch = np.asarray(obs_batch, dtype=np.float32)
+        if obs_batch.ndim == 2:
+            obs_batch = obs_batch[:, None, :]
+
+        if agent_ids and self._use_centralized_v_for_agent(agent_ids[0]):
+            share_obs = obs_batch.reshape(obs_batch.shape[0], -1)
+            return {agent_id: share_obs.copy() for agent_id in agent_ids}
+
+        return {
+            agent_id: np.asarray(obs_batch[:, local_idx], dtype=np.float32).copy()
+            for local_idx, agent_id in enumerate(agent_ids)
+        }
 
     def _refresh_merged_group_buffer(self, agent_ids):
         merged = self._merged_group_buffers[tuple(agent_ids)]
@@ -236,10 +252,11 @@ class UAVRunnerHierSeq(Runner):
 
     def warmup(self):
         link_obs = np.asarray(self.envs.reset_link(), dtype=np.float32)
+        share_obs = self._build_group_share_obs(link_obs, self.link_agent_ids)
         for local_idx, agent_id in enumerate(self.link_agent_ids):
             obs_agent = np.asarray(link_obs[:, local_idx], dtype=np.float32)
             self.buffer[agent_id].obs[0] = obs_agent.copy()
-            self.buffer[agent_id].share_obs[0] = obs_agent.copy()
+            self.buffer[agent_id].share_obs[0] = share_obs[agent_id]
         return link_obs
 
     @torch.no_grad()
@@ -247,6 +264,7 @@ class UAVRunnerHierSeq(Runner):
         obs_batch = np.asarray(obs_batch, dtype=np.float32)
         if obs_batch.ndim == 2:
             obs_batch = obs_batch[:, None, :]
+        share_obs_batch = self._build_group_share_obs(obs_batch, agent_ids)
 
         group = {
             "values": {},
@@ -260,7 +278,7 @@ class UAVRunnerHierSeq(Runner):
         for local_idx, agent_id in enumerate(agent_ids):
             obs_agent = np.asarray(obs_batch[:, local_idx], dtype=np.float32)
             self.buffer[agent_id].obs[step] = obs_agent.copy()
-            self.buffer[agent_id].share_obs[step] = obs_agent.copy()
+            self.buffer[agent_id].share_obs[step] = share_obs_batch[agent_id]
 
         if self._group_uses_shared_policy(agent_ids):
             master_id = agent_ids[0]
@@ -326,8 +344,11 @@ class UAVRunnerHierSeq(Runner):
             group["actions_env"] = np.stack(actions_env, axis=1)
         return group
 
-    def _insert_transition(self, agent_id, next_obs, data, reward, done):
+    def _insert_transition(self, agent_id, next_obs, data, reward, done, next_share_obs=None):
         next_obs = np.asarray(next_obs, dtype=np.float32)
+        if next_share_obs is None:
+            next_share_obs = next_obs
+        next_share_obs = np.asarray(next_share_obs, dtype=np.float32)
         masks = np.ones((self.n_rollout_threads, 1), dtype=np.float32)
         masks[done] = 0.0
 
@@ -337,7 +358,7 @@ class UAVRunnerHierSeq(Runner):
         rnn_states_critic[done] = 0.0
 
         self.buffer[agent_id].insert(
-            next_obs,
+            next_share_obs,
             next_obs,
             rnn_states,
             rnn_states_critic,
@@ -352,10 +373,12 @@ class UAVRunnerHierSeq(Runner):
         next_link_obs = np.asarray(next_link_obs, dtype=np.float32)
         rewards = np.asarray(rewards, dtype=np.float32)
         dones = np.asarray(dones, dtype=bool)
+        share_obs = self._build_group_share_obs(next_link_obs, self.link_agent_ids)
         for local_idx, agent_id in enumerate(self.link_agent_ids):
             self._insert_transition(
                 agent_id=agent_id,
                 next_obs=next_link_obs[:, local_idx],
+                next_share_obs=share_obs[agent_id],
                 data=link_data,
                 reward=rewards[:, agent_id],
                 done=dones[:, agent_id],
@@ -370,6 +393,7 @@ class UAVRunnerHierSeq(Runner):
         self._insert_transition(
             agent_id=agent_id,
             next_obs=alloc_obs,
+            next_share_obs=alloc_obs,
             data=self._pending_allocator,
             reward=self._pending_allocator["reward"],
             done=self._pending_allocator["done"],
@@ -381,11 +405,13 @@ class UAVRunnerHierSeq(Runner):
             return
 
         qp_obs = np.asarray(qp_obs, dtype=np.float32)
+        share_obs = self._build_group_share_obs(qp_obs, self.qp_agent_ids)
         for local_idx, agent_id in enumerate(self.qp_agent_ids):
             pending = self._pending_qp[agent_id]
             self._insert_transition(
                 agent_id=agent_id,
                 next_obs=qp_obs[:, local_idx],
+                next_share_obs=share_obs[agent_id],
                 data=self._pending_qp,
                 reward=pending["reward"],
                 done=pending["done"],

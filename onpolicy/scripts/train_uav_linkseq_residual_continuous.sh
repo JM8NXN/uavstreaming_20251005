@@ -3,7 +3,7 @@
 
 set -eu
 
-env="uavstream104"
+env="uavstream105"
 scenarios="chicago"
 movement_mode="ts"
 algo="rmappo"
@@ -76,7 +76,7 @@ for scenario in ${scenarios}; do
                                     --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
                                     --uav_tx_power_mw 100.0 \
-                                    --residual_mix 0.80 \
+                                    --residual_mix 0.75 \
                                     --link_candidate_count 3
                             done
                         done

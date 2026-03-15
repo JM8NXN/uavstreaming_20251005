@@ -87,6 +87,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             shape=(self.link_obs_dim,),
             dtype=np.float32,
         )
+        link_share_obs_space = self._make_box_obs_space(self.n_uavs * self.link_obs_dim)
         link_action_space = spaces.Discrete(self.n_link_candidates + 1)
 
         self.alpha_min = float(args.alpha_min)
@@ -144,7 +145,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             alloc_action_space = spaces.MultiDiscrete([self.alpha_bins])
 
         self.observation_space = [link_obs_space for _ in range(self.n_uavs)]
-        self.share_observation_space = [link_obs_space for _ in range(self.n_uavs)]
+        self.share_observation_space = [link_share_obs_space for _ in range(self.n_uavs)]
         self.action_space = [link_action_space for _ in range(self.n_uavs)]
 
         if self.use_allocator_stage:

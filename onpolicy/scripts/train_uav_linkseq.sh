@@ -12,11 +12,16 @@ fixed_alpha="-1"
 relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_top2"
+# export USE_MAPPO_FOR_LINK_SELECTION=1 to enable a centralized critic only for link selection.
 link_candidate_count="${LINK_CANDIDATE_COUNT:-2}"
 exp="rl-link-top${link_candidate_count}-split-alphafixed-maxmin"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
+link_stage_flag=""
+if [ "${USE_MAPPO_FOR_LINK_SELECTION:-0}" = "1" ]; then
+    link_stage_flag="--use_mappo_for_link_selection"
+fi
 
 echo "movement mode: ${movement_mode}"
 echo "---------------------------------------------"
@@ -45,6 +50,7 @@ for scenario in ${scenarios}; do
                                     --relay_mode "${relay_mode}" \
                                     --tile_split_mode "${tile_split_mode}" \
                                     --link_selection_mode "${link_selection_mode}" \
+                                    ${link_stage_flag} \
                                     --link_candidate_count "${link_candidate_count}" \
                                     --scenario_name "${scenario}" \
                                     --num_agents "${num_agents}" \

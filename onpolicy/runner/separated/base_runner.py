@@ -89,7 +89,7 @@ class Runner(object):
 
         self.policy = []
         for agent_id in range(self.num_agents):
-            share_observation_space = self.envs.share_observation_space[agent_id] if self.use_centralized_V else self.envs.observation_space[agent_id]
+            share_observation_space = self._get_agent_share_observation_space(agent_id)
             # policy network
             po = Policy(self.all_args,
                         self.envs.observation_space[agent_id],
@@ -104,7 +104,7 @@ class Runner(object):
             # algorithm
             tr = TrainAlgo(self.all_args, self.policy[agent_id], device = self.device)
             # buffer
-            share_observation_space = self.envs.share_observation_space[agent_id] if self.use_centralized_V else self.envs.observation_space[agent_id]
+            share_observation_space = self._get_agent_share_observation_space(agent_id)
             bu = SeparatedReplayBuffer(self.all_args,
                                        self.envs.observation_space[agent_id],
                                        share_observation_space,
@@ -114,6 +114,14 @@ class Runner(object):
 
         if self.model_dir is not None:
             self.restore()
+
+    def _use_centralized_v_for_agent(self, agent_id):
+        return bool(self.use_centralized_V)
+
+    def _get_agent_share_observation_space(self, agent_id):
+        if self._use_centralized_v_for_agent(agent_id):
+            return self.envs.share_observation_space[agent_id]
+        return self.envs.observation_space[agent_id]
             
     def run(self):
         raise NotImplementedError
