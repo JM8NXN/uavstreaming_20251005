@@ -84,7 +84,7 @@ for scenario in ${scenarios}; do
                                 --uav_speed_mps 5.0 \
                                 --qp_penalty 0.1 \
                                 --total_bandwidth "${bandwidth}" \
-                                --uav_tx_power_mw 100.0
+                                --uav_tx_psd_mw_per_mhz 5.0
                             done
                         done
                     done
