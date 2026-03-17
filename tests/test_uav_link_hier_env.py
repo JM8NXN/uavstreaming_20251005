@@ -49,7 +49,7 @@ def _make_args(
         area_side=1000.0,
         carrier_frequency=2.0e9,
         total_bandwidth=20.0e6,
-        uav_tx_power_mw=100.0,
+        uav_tx_psd_mw_per_mhz=5.0,
         scenario_name="chicago",
         bitrate_profile="scene3",
         min_rate_margin=5.0,
@@ -69,6 +69,60 @@ def _make_args(
         allocator_softmax_temp=allocator_softmax_temp,
         target_rate_bins=target_rate_bins,
     )
+
+
+def test_link_snr_is_bandwidth_invariant_under_psd():
+    env_20 = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
+    env_40 = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
+
+    try:
+        distance = 150.0
+        shadowing_db = np.asarray([3.0], dtype=np.float64)
+
+        env_20.reset_link()
+        env_40.reset_link()
+        env_40.total_bandwidth = 40.0e6
+
+        env_20.p2u_distance.fill(distance)
+        env_40.p2u_distance.fill(distance)
+        env_20.sf_p2u_db.fill(float(shadowing_db[0]))
+        env_40.sf_p2u_db.fill(float(shadowing_db[0]))
+
+        snr_20 = env_20._snr_p2u(i_uav=0, j_pilot=0)
+        snr_40 = env_40._snr_p2u(i_uav=0, j_pilot=0)
+        rate_20 = env_20._capacity_p2u_from_shadowing(distance, shadowing_db)[0]
+        rate_40 = env_40._capacity_p2u_from_shadowing(distance, shadowing_db)[0]
+
+        assert np.isclose(snr_20, snr_40)
+        assert np.isclose(rate_40 / rate_20, 2.0)
+    finally:
+        env_20.close()
+        env_40.close()
+
+
+def test_default_psd_matches_legacy_100mw_at_20mhz():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
+
+    try:
+        distance = 200.0
+        shadowing_db = np.asarray([2.5], dtype=np.float64)
+        path_loss_db = 20.0 * np.log10(distance) + env._c0_db + shadowing_db
+        path_gain = np.power(10.0, -path_loss_db / 10.0)
+
+        expected_snr = (
+            0.1 * path_gain / (env.noise_psd_w_per_hz * env.total_bandwidth * env.nf_a2g_lin)
+        )[0]
+        expected_rate = env.total_bandwidth * np.log2(1.0 + expected_snr)
+
+        actual_snr = (
+            env.tx_psd_w_per_hz * path_gain / env.noise_psd_a2g_w_per_hz
+        )[0]
+        actual_rate = env._capacity_p2u_from_shadowing(distance, shadowing_db)[0]
+
+        assert np.isclose(actual_snr, expected_snr)
+        assert np.isclose(actual_rate, expected_rate)
+    finally:
+        env.close()
 
 
 def test_link_obs_matches_geometry():

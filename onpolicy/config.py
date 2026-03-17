@@ -430,8 +430,8 @@ def get_config():
              "frequency selectivity.")
     parser.add_argument("--total_bandwidth", type=float, default=20.0e6,
         help="the total bandwidth.")
-    parser.add_argument("--uav_tx_power_mw", type=float, default=100.0,
-        help="UAV transmit power in mW.")
+    parser.add_argument("--uav_tx_psd_mw_per_mhz", type=float, default=5.0,
+        help="UAV transmit PSD in mW/MHz.")
     parser.add_argument("--min_rate_margin", type=float, default=5.0,
         help="the carrier frequency.")
     parser.add_argument("--bitrate_profile", type=str, default="scene3",

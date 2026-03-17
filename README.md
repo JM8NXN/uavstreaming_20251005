@@ -79,7 +79,7 @@ python onpolicy/scripts/train/train_uav.py \
   --qp_penalty 0.1 \
   --uav_speed_mps 5.0 \
   --total_bandwidth 20e6 \
-  --uav_tx_power_mw 100.0 \
+  --uav_tx_psd_mw_per_mhz 5.0 \
   --use_eval \
   --n_eval_rollout_threads 8 \
   --eval_episodes 128

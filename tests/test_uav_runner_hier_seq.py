@@ -156,7 +156,7 @@ def _make_args(tmp_path, use_mappo_for_link_selection=False):
         phi_N_deg=10.0,
         carrier_frequency=2.0e9,
         total_bandwidth=20.0e6,
-        uav_tx_power_mw=100.0,
+        uav_tx_psd_mw_per_mhz=5.0,
         cost_gae_lambda=-1.0,
     )
 

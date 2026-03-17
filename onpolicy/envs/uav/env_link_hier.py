@@ -414,14 +414,14 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         safe_distance = np.maximum(np.asarray(distance, dtype=np.float64), float(self.d_min))
         path_loss_db = 20.0 * np.log10(safe_distance) + float(self._c0_db) + np.asarray(sf_db, dtype=np.float64)
         path_gain = np.power(10.0, -path_loss_db / 10.0)
-        snr = (float(self.tx_power_w) * path_gain) / float(self.noise_power_a2g_w)
+        snr = (float(self.tx_psd_w_per_hz) * path_gain) / float(self.noise_psd_a2g_w_per_hz)
         return float(self.total_bandwidth) * np.log2(1.0 + np.maximum(snr, float(self.eps)))
 
     def _capacity_u2u_from_shadowing(self, distance, sf_db):
         safe_distance = np.maximum(np.asarray(distance, dtype=np.float64), float(self.d_min))
         path_loss_db = 20.0 * np.log10(safe_distance) + float(self._c0_db) + np.asarray(sf_db, dtype=np.float64)
         path_gain = np.power(10.0, -path_loss_db / 10.0)
-        snr = (float(self.tx_power_w) * path_gain) / float(self.noise_power_a2a_w)
+        snr = (float(self.tx_psd_w_per_hz) * path_gain) / float(self.noise_psd_a2a_w_per_hz)
         return float(self.total_bandwidth) * np.log2(1.0 + np.maximum(snr, float(self.eps)))
 
     def _compute_p2u_rate_moments(self, distance, mean_db, std_db):

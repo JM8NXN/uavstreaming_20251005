@@ -44,7 +44,7 @@ class UAVStreamCoreEnv(gym.Env):
                 "area_side",
                 "carrier_frequency",
                 "total_bandwidth",
-                "uav_tx_power_mw",
+                "uav_tx_psd_mw_per_mhz",
                 "scenario_name",
                 "bitrate_profile",
                 "min_rate_margin",
@@ -171,7 +171,7 @@ class UAVStreamCoreEnv(gym.Env):
         self.c_0 = 3.0e8    # m/s
         self.d_min = 10.0
         # self.total_bandwidth = 20.0e6
-        self.noise_power = (1.38e-23)*290
+        self.thermal_noise_psd_w_per_hz = (1.38e-23) * 290
 
         # Noise figure for each link type [dB]
         self.nf_a2a_db = 9.0   # UAV-UAV (A2A)
@@ -184,12 +184,15 @@ class UAVStreamCoreEnv(gym.Env):
         self.total_bandwidth = float(args.total_bandwidth)
         if self.total_bandwidth <= 0.0:
             raise ValueError(f"total_bandwidth must be positive, got {self.total_bandwidth}.")
-        self.tx_power_w = float(args.uav_tx_power_mw) * 1e-3
-        if self.tx_power_w <= 0.0:
-            raise ValueError(f"uav_tx_power_mw must be positive, got {args.uav_tx_power_mw}.")
-        self.noise_psd_w_per_hz = self.noise_power
-        self.noise_power_a2g_w = self.noise_psd_w_per_hz * self.total_bandwidth * self.nf_a2g_lin
-        self.noise_power_a2a_w = self.noise_psd_w_per_hz * self.total_bandwidth * self.nf_a2a_lin
+        self.tx_psd_w_per_hz = float(args.uav_tx_psd_mw_per_mhz) * 1e-9
+        if self.tx_psd_w_per_hz <= 0.0:
+            raise ValueError(
+                "uav_tx_psd_mw_per_mhz must be positive, "
+                f"got {args.uav_tx_psd_mw_per_mhz}."
+            )
+        self.noise_psd_w_per_hz = self.thermal_noise_psd_w_per_hz
+        self.noise_psd_a2g_w_per_hz = self.noise_psd_w_per_hz * self.nf_a2g_lin
+        self.noise_psd_a2a_w_per_hz = self.noise_psd_w_per_hz * self.nf_a2a_lin
 
         self._c0_db = 20.0 * math.log10(self.f_c) + 20.0 * math.log10(4.0 * math.pi / self.c_0)
 
@@ -848,7 +851,7 @@ class UAVStreamCoreEnv(gym.Env):
         pl_db = 20.0 * math.log10(d) + self._c0_db + sf_db
 
         path_gain = 10.0 ** (-pl_db / 10.0)
-        snr = (self.tx_power_w * path_gain) / self.noise_power_a2g_w
+        snr = (self.tx_psd_w_per_hz * path_gain) / self.noise_psd_a2g_w_per_hz
         return max(float(snr), self.eps)
 
     def _snr_u2u(self, i_tx: int, j_rx: int, use_prev: bool = False) -> float:
@@ -869,7 +872,7 @@ class UAVStreamCoreEnv(gym.Env):
         pl_db = 20.0 * math.log10(d) + self._c0_db + sf_db
 
         path_gain = 10.0 ** (-pl_db / 10.0)
-        snr = (self.tx_power_w * path_gain) / self.noise_power_a2a_w
+        snr = (self.tx_psd_w_per_hz * path_gain) / self.noise_psd_a2a_w_per_hz
         return max(float(snr), self.eps)
 
     # Backward-compatible SNR names (deprecated)

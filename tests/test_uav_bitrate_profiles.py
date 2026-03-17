@@ -42,7 +42,7 @@ def _make_env_args(bitrate_profile="scene3"):
         area_side=1000.0,
         carrier_frequency=2.0e9,
         total_bandwidth=20.0e6,
-        uav_tx_power_mw=100.0,
+        uav_tx_psd_mw_per_mhz=5.0,
         scenario_name="uav",
         bitrate_profile=bitrate_profile,
         min_rate_margin=5.0,
@@ -83,6 +83,16 @@ def test_invalid_bitrate_profile_is_rejected_by_parser():
     parser = get_config()
     with pytest.raises(SystemExit):
         parser.parse_args(["--bitrate_profile", "miami"])
+
+
+def test_uav_tx_psd_parser_replaces_legacy_power_arg():
+    parser = get_config()
+
+    args = parser.parse_args(["--movement_mode", "ts"])
+    assert args.uav_tx_psd_mw_per_mhz == 5.0
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--movement_mode", "ts", "--uav_tx_power_mw", "100.0"])
 
 
 def test_invalid_bitrate_profile_is_rejected_at_runtime():

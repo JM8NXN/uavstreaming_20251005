@@ -76,7 +76,7 @@ for scenario in ${scenarios}; do
                                     --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
                                     --uav_tx_psd_mw_per_mhz 5.0 \
-                                    --residual_mix 0.80 \
+                                    --residual_mix 0.55 \
                                     --link_candidate_count 3
                             done
                         done
