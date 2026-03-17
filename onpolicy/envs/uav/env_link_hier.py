@@ -37,6 +37,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         "target_rate_discrete": 4.0,
         "target_rate_continuous": 5.0,
     }
+    _ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS = (1.25, 1.50, 2.00, 2.50)
+    _ALLOCATOR_L1_THRESHOLDS = (0.10, 0.20, 0.30)
 
     def __init__(self, args, variant_spec: VariantSpec, **kwargs):
         super().__init__(args, variant_spec=variant_spec, **kwargs)
@@ -107,7 +109,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_allocator_share_entropy_sum = 0.0
         self.stats_allocator_share_l1_sum = 0.0
         self.stats_allocator_top1_share_sum = 0.0
+        self.stats_allocator_top1_multiplier_sum = 0.0
         self.stats_allocator_share_count = 0
+        self.stats_allocator_top1_multiplier_hits = np.zeros(
+            len(self._ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS), dtype=np.int64
+        )
+        self.stats_allocator_l1_hits = np.zeros(len(self._ALLOCATOR_L1_THRESHOLDS), dtype=np.int64)
         self.stats_allocator_target_rate_sum = 0.0
         self.stats_allocator_target_utilization_sum = 0.0
         self.stats_allocator_target_gap_sum = 0.0
@@ -357,9 +364,22 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         share = np.asarray(share, dtype=np.float64)
         if share.size != self.n_uavs:
             return
-        self.stats_allocator_share_entropy_sum += float(-np.sum(share * np.log(np.maximum(share, self.eps))))
-        self.stats_allocator_share_l1_sum += float(np.sum(np.abs(share - self._equal_share)))
-        self.stats_allocator_top1_share_sum += float(np.max(share))
+        share_entropy = float(-np.sum(share * np.log(np.maximum(share, self.eps))))
+        share_l1 = float(np.sum(np.abs(share - self._equal_share)))
+        top1_share = float(np.max(share))
+        equal_top1 = float(self._equal_share[0]) if self._equal_share.size > 0 else 0.0
+        top1_multiplier = top1_share / max(equal_top1, float(self.eps))
+
+        self.stats_allocator_share_entropy_sum += share_entropy
+        self.stats_allocator_share_l1_sum += share_l1
+        self.stats_allocator_top1_share_sum += top1_share
+        self.stats_allocator_top1_multiplier_sum += top1_multiplier
+        for idx, threshold in enumerate(self._ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS):
+            if top1_multiplier >= float(threshold):
+                self.stats_allocator_top1_multiplier_hits[idx] += 1
+        for idx, threshold in enumerate(self._ALLOCATOR_L1_THRESHOLDS):
+            if share_l1 >= float(threshold):
+                self.stats_allocator_l1_hits[idx] += 1
         self.stats_allocator_share_count += 1
 
     def _record_target_rate_stats(self, target_rate, tau_req_sum, gap):
@@ -642,7 +662,10 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_allocator_share_entropy_sum = 0.0
         self.stats_allocator_share_l1_sum = 0.0
         self.stats_allocator_top1_share_sum = 0.0
+        self.stats_allocator_top1_multiplier_sum = 0.0
         self.stats_allocator_share_count = 0
+        self.stats_allocator_top1_multiplier_hits.fill(0)
+        self.stats_allocator_l1_hits.fill(0)
         self.stats_allocator_target_rate_sum = 0.0
         self.stats_allocator_target_utilization_sum = 0.0
         self.stats_allocator_target_gap_sum = 0.0
@@ -976,6 +999,19 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             stats["allocator_top1_share"] = (
                 self.stats_allocator_top1_share_sum / float(max(self.stats_allocator_share_count, 1))
             )
+            stats["allocator_top1_over_equal_mean"] = (
+                self.stats_allocator_top1_multiplier_sum / float(max(self.stats_allocator_share_count, 1))
+            )
+            for idx, threshold in enumerate(self._ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS):
+                label = f"{threshold:.2f}".replace(".", "p")
+                stats[f"allocator_top1_ge_{label}x_equal_ratio"] = (
+                    float(self.stats_allocator_top1_multiplier_hits[idx]) / float(max(self.stats_allocator_share_count, 1))
+                )
+            for idx, threshold in enumerate(self._ALLOCATOR_L1_THRESHOLDS):
+                label = f"{threshold:.2f}".replace(".", "p")
+                stats[f"allocator_l1_ge_{label}_ratio"] = (
+                    float(self.stats_allocator_l1_hits[idx]) / float(max(self.stats_allocator_share_count, 1))
+                )
             if self.use_target_rate_allocator:
                 stats["allocator_target_rate_mean"] = (
                     self.stats_allocator_target_rate_sum / float(max(self.stats_allocator_target_count, 1))

@@ -285,7 +285,20 @@ def test_residual_allocator_stage_reports_share_stats(time_allocation_mode, allo
     _ = env.step_allocator(allocator_action(env))
     stats = env.get_stats()
 
-    for key in ("allocator_mode", "allocator_share_entropy", "allocator_l1_from_equal", "allocator_top1_share"):
+    for key in (
+        "allocator_mode",
+        "allocator_share_entropy",
+        "allocator_l1_from_equal",
+        "allocator_top1_share",
+        "allocator_top1_over_equal_mean",
+        "allocator_top1_ge_1p25x_equal_ratio",
+        "allocator_top1_ge_1p50x_equal_ratio",
+        "allocator_top1_ge_2p00x_equal_ratio",
+        "allocator_top1_ge_2p50x_equal_ratio",
+        "allocator_l1_ge_0p10_ratio",
+        "allocator_l1_ge_0p20_ratio",
+        "allocator_l1_ge_0p30_ratio",
+    ):
         assert key in stats
 
 
@@ -299,6 +312,28 @@ def test_residual_allocator_neutral_action_recovers_equal_share():
     env_cont = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", time_allocation_mode="residual_continuous"))
     tau_cont = env_cont._compute_residual_share(np.full(env_cont.n_uavs, 0.5, dtype=np.float32))
     assert np.allclose(tau_cont, np.full(env_cont.n_uavs, 1.0 / env_cont.n_uavs))
+
+
+def test_residual_allocator_share_bucket_stats_capture_skew_frequency():
+    env = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="residual_continuous", num_agents=4)
+    )
+    _ = env.reset_link()
+
+    share = np.asarray([0.5, 1.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0], dtype=np.float64)
+    env._record_allocator_share_stats(share)
+    stats = env.get_stats()
+
+    assert np.isclose(stats["allocator_top1_share"], 0.5)
+    assert np.isclose(stats["allocator_top1_over_equal_mean"], 2.0)
+    assert np.isclose(stats["allocator_l1_from_equal"], 0.5)
+    assert np.isclose(stats["allocator_top1_ge_1p25x_equal_ratio"], 1.0)
+    assert np.isclose(stats["allocator_top1_ge_1p50x_equal_ratio"], 1.0)
+    assert np.isclose(stats["allocator_top1_ge_2p00x_equal_ratio"], 1.0)
+    assert np.isclose(stats["allocator_top1_ge_2p50x_equal_ratio"], 0.0)
+    assert np.isclose(stats["allocator_l1_ge_0p10_ratio"], 1.0)
+    assert np.isclose(stats["allocator_l1_ge_0p20_ratio"], 1.0)
+    assert np.isclose(stats["allocator_l1_ge_0p30_ratio"], 1.0)
 
 
 @pytest.mark.parametrize(
@@ -335,6 +370,14 @@ def test_target_rate_allocator_stage_shapes_and_stats(time_allocation_mode, allo
         "allocator_share_entropy",
         "allocator_l1_from_equal",
         "allocator_top1_share",
+        "allocator_top1_over_equal_mean",
+        "allocator_top1_ge_1p25x_equal_ratio",
+        "allocator_top1_ge_1p50x_equal_ratio",
+        "allocator_top1_ge_2p00x_equal_ratio",
+        "allocator_top1_ge_2p50x_equal_ratio",
+        "allocator_l1_ge_0p10_ratio",
+        "allocator_l1_ge_0p20_ratio",
+        "allocator_l1_ge_0p30_ratio",
         "allocator_target_rate_mean",
         "allocator_target_utilization",
         "allocator_target_gap_mean",
