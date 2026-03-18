@@ -37,7 +37,7 @@ Delivering live $360^\circ$ FPV video in such environments is, however, consider
 
 Related work has studied UAV video streaming, wireless resource allocation, and QoE-aware adaptation from several viewpoints. Multi-UAV QoE-aware scheduling has been explored mainly in infrastructure-assisted settings \cite{He2019MultiUAVQoE}, while recent work on aerial $360^\circ$ video streaming often focuses on a single UAV connected through cellular infrastructure \cite{Aerial360}. In contrast, this paper addresses an infrastructure-less multi-UAV setting relevant to emergency, remote, and temporary-deployment scenarios, in which relay selection, slot-level orthogonal resource sharing, and viewport-aware encoding must be decided jointly under stochastic channels and partial observability.
 
-Compared with the original VTC conference version, the method considered here is no longer a greedy relay selector followed by uniform sharing and standalone QP control. Instead, we study a hierarchical controller composed of link-selection agents, one resource-allocation agent, and per-UAV QP agents, all trained with recurrent MAPPO-style policies.
+Compared with the original VTC conference version, the method considered here is no longer a greedy relay selector followed by uniform sharing and standalone QP control. Instead, we study a hierarchical controller composed of link-selection agents, one resource-allocation agent, and per-UAV QP agents, trained with recurrent PPO-style policies under partial observability.
 
 The main contributions are summarized as follows.
 \begin{itemize}
@@ -77,7 +77,7 @@ Within each slot, we use a continuous orthogonal resource-sharing abstraction. L
 \begin{equation}
     \sum_{i\in\mathcal{I}}\alpha_i[t]\le 1,\quad \forall t\in\mathcal{T}. \label{eq:resource_const1}
 \end{equation}
-This abstraction can be interpreted as OFDMA-style orthogonal access with continuous time-sharing fractions rather than explicit RB-level scheduling. The quantity $\alpha_i[t]$ represents the total share reserved for stream $i$ across its end-to-end path within slot $t$. Let $\beta_i[t]\in\mathcal{I}$ denote the forwarding node selected for stream $i$ in slot $t$. If $\beta_i[t]=i$, UAV $i$ transmits directly to pilot $i$. If $\beta_i[t]=i'\neq i$, UAV $i$ first sends the stream to UAV $i'$ over an A2A link and UAV $i'$ forwards it to pilot $i$ over an A2G link; in this case, the stream-level share $\alpha_i[t]$ is further partitioned internally between the two hops as described in Section II-B3.
+This abstraction can be interpreted as OFDMA-style orthogonal access with continuous time-sharing fractions rather than explicit RB-level scheduling. The quantity $\alpha_i[t]$ represents the total share reserved for stream $i$ across its end-to-end path within slot $t$. Let $\beta_i[t]\in\mathcal{I}$ denote the forwarding node selected for stream $i$ in slot $t$. If $\beta_i[t]=i$, UAV $i$ transmits directly to pilot $i$. If $\beta_i[t]=i'\neq i$, UAV $i$ first sends the stream to UAV $i'$ over an A2A link and UAV $i'$ forwards it to pilot $i$ over an A2G link; in this case, the stream-level share $\alpha_i[t]$ is further partitioned internally between the two hops as described in Section~\ref{subsec:end_to_end_tx_rate}.
 
 \subsection{Communication Model}
 We assume that current node positions are available through localization, whereas large-scale loss and LoS/NLoS realizations are observed only with a one-slot delay because of estimation and feedback latency. To capture mobility-induced temporal correlation, we follow a spatial-consistency-inspired model based on 3GPP-style correlation distances \cite{TR38901} and approximate the large-scale state evolution using a first-order Markov model \cite{Boban}.
@@ -182,7 +182,7 @@ Accordingly, the predicted end-to-end spectral efficiency for stream $i$ with fo
 \label{eq:rtx_pred_def}
 \end{align}
 
-\subsubsection{End-to-End Transmission Rate}
+\subsubsection{End-to-End Transmission Rate}\label{subsec:end_to_end_tx_rate}
 For relay transmission, UAV $l$ performs decode-and-forward relaying. We assume half-duplex relaying and allow the end-to-end resource share assigned to stream $i$, namely $\alpha_i[t]$, to be optimally split between the A2A hop and the forwarding A2G hop whenever $l\neq i$. Under these assumptions, the end-to-end spectral efficiency for stream $i$ with forwarding node $l$ is
 \begin{align}
 r_{i,l}^{\mathrm{tx}}[t] =
@@ -300,41 +300,44 @@ The expectation is taken over the stochastic channel evolution and the pilot's u
     \label{fig:algorithm}
 \end{figure}
 
-We solve \eqref{prob:P1} using a three-stage hierarchical controller: 1) per-UAV link selection over a top-$K$ relay shortlist, 2) learning-based resource allocation, and 3) region-based tile-quality adaptation. All stages are trained jointly using recurrent MAPPO-style policies under partial observability.
+We solve \eqref{prob:P1} using a three-stage hierarchical controller: 1) per-UAV link selection over a top-$K$ relay shortlist, 2) learning-based resource allocation, and 3) region-based tile-quality adaptation. All stages are trained jointly using recurrent PPO-style policies under partial observability.
 
 To describe the partial observations compactly, we introduce three reusable feature groups: geometry features $\mathbf{g}$, delayed-CSI reliability features $\mathbf{c}$, and previous-slot streaming feedback $\mathbf{h}$. The link-selection observation uses geometry and delayed-CSI reliability features, whereas the resource-allocation and QP observations additionally incorporate previous-slot feedback; the QP stage also receives post-allocation service-rate information. For stream $i$, the direct-link and relay-link geometry blocks are defined as
-\begin{align*}
+\begin{align}
 \mathbf{g}_i^\mathrm{dir}[t]
-&=\bigl[d_{i,i}^{\mathrm{A2G}}[t],\,\theta_{i,i}[t]\bigr],\\
+&=\bigl[d_{i,i}^{\mathrm{A2G}}[t],\,\theta_{i,i}[t]\bigr], \label{eq:obs_geom_dir}\\
 \mathbf{g}_{i,l}^\mathrm{relay}[t]
-&=\bigl[d_{i,l}^{\mathrm{A2A}}[t],\,d_{l,i}^{\mathrm{A2G}}[t],\,\theta_{l,i}[t]\bigr],\quad l\neq i.
-\end{align*}
+&=\bigl[d_{i,l}^{\mathrm{A2A}}[t],\,d_{l,i}^{\mathrm{A2G}}[t],\,\theta_{l,i}[t]\bigr],\quad l\neq i. \label{eq:obs_geom_relay}
+\end{align}
 The delayed-CSI reliability blocks are
-\begin{align*}
+\begin{align}
 \mathbf{c}_i^\mathrm{dir}[t]
-&=\bigl[\tilde r_{i,i}^{\mathrm{tx}}[t],\,\ell_{i,i}^\mathrm{prev}[t-1],\,p_{i,i}^{\mathrm{NLoS}}[t],\,\sigma_{i,i}^{\mathrm{tx}}[t]\bigr],\\
+&=\bigl[\tilde r_{i,i}^{\mathrm{tx}}[t],\,\ell_{i,i}^\mathrm{prev}[t-1],\,p_{i,i}^{\mathrm{NLoS}}[t],\,\sigma_{i,i}^{\mathrm{tx}}[t]\bigr], \label{eq:obs_rel_dir}\\
 \mathbf{c}_{i,l}^\mathrm{relay}[t]
-&=\bigl[\tilde r_{i,l}^{\mathrm{tx}}[t],\,\ell_{l,i}^\mathrm{prev}[t-1],\,p_{l,i}^{\mathrm{NLoS}}[t],\,\sigma_{i,l}^{\mathrm{tx}}[t]\bigr],\quad l\neq i,
-\end{align*}
+&=\bigl[\tilde r_{i,l}^{\mathrm{tx}}[t],\,\ell_{l,i}^\mathrm{prev}[t-1],\,p_{l,i}^{\mathrm{NLoS}}[t],\,\sigma_{i,l}^{\mathrm{tx}}[t]\bigr],\quad l\neq i, \label{eq:obs_rel_relay}
+\end{align}
 where $\ell_{u,v}^\mathrm{prev}[t-1]\in\{0,1\}$ is the previous observed LoS flag of the A2G hop from UAV $u$ to pilot $v$, $p_{u,v}^{\mathrm{NLoS}}[t]\triangleq 1-P_{u,v}^{\mathrm{LoS}}[t]$ is the predicted NLoS probability of that A2G hop, and $\sigma_{i,l}^{\mathrm{tx}}[t]$ is the predicted standard deviation of the end-to-end transmission rate. For relay transmission, the uncertainty descriptors are taken from the forwarding A2G hop because the A2A hop is assumed LoS. The previous-slot feedback block is
-\begin{equation*}
+\begin{equation}
 \mathbf{h}_i[t]
-=\bigl[q_i^\mathrm{prev}[t-1],\,s_i^\mathrm{prev}[t-1]\bigr],
-\end{equation*}
-where $q_i^\mathrm{prev}[t-1]$ is the previous-slot delivered quality utility and $s_i^\mathrm{prev}[t-1]\in\{0,1\}$ is the previous stall flag, both zero-padded at $t=1$.
+=\bigl[U_i[t-1],\,s_i^\mathrm{prev}[t-1]\bigr],
+\label{eq:obs_feedback}
+\end{equation}
+where $U_i[t-1]$ is the previous-slot delivered quality utility and $s_i^\mathrm{prev}[t-1]\in\{0,1\}$ is the previous stall flag, both zero-padded at $t=1$.
 
 After the link decision is made, the implementation exposes a zero-masked selected-link geometry summary
-\begin{equation*}
+\begin{equation}
 \bar{\mathbf{g}}_i^\mathrm{sel}[t]
 =\bigl[\bar d_i^\mathrm{dir}[t],\,\bar\theta_i^\mathrm{dir}[t],\,b_i^\mathrm{relay}[t],\,\bar d_i^\mathrm{relay,A2G}[t],\,\bar d_i^\mathrm{relay,A2A}[t],\,\bar\theta_i^\mathrm{relay}[t]\bigr],
-\end{equation*}
+\label{eq:obs_sel_geom}
+\end{equation}
 where the direct-link entries are set to zero when relay transmission is selected, the relay-path entries are set to zero for direct transmission, and $b_i^\mathrm{relay}[t]\in\{0,1\}$ indicates whether stream $i$ uses relaying. The corresponding selected-link reliability block is
-\begin{equation*}
+\begin{equation}
 \bar{\mathbf{c}}_i^\mathrm{sel}[t]
 =\bigl[\tilde r_{i,\hat\beta_i[t]}^{\mathrm{tx}}[t],\,\ell_i^\mathrm{prev}[t-1],\,p_i^{\mathrm{NLoS}}[t],\,\sigma_i^{\mathrm{tx}}[t]\bigr].
-\end{equation*}
+\label{eq:obs_sel_rel}
+\end{equation}
 Here, $\hat\beta_i[t]$ denotes the forwarding node selected for stream $i$ by the link-selection stage; its construction is detailed in Section III-A. Using this shorthand, the observations of the link-selection, resource-allocation, and QP agents are written as ordered concatenation vectors. In particular, the relay-candidate terms in $\mathbf{o}_i^\mathrm{L}[t]$ are concatenated according to the shortlist order $(l_{i,1}[t],\ldots,l_{i,K}[t])$, where $\mathcal{K}_i[t]=\{l_{i,1}[t],\ldots,l_{i,K}[t]\}$ denotes the top-$K$ relay shortlist for stream $i$, and $\mathbf{o}^\mathrm{R}[t]$ stacks per-stream blocks in the fixed stream-index order $(1,\ldots,I)$:
-\begin{align*}
+\begin{align}
 \mathbf{o}_i^\mathrm{L}[t]
 &=\Bigl[
 \begin{aligned}[t]
@@ -343,17 +346,18 @@ Here, $\hat\beta_i[t]$ denotes the forwarding node selected for stream $i$ by th
 &\ldots,\,
 \mathbf{g}_{i,l_{i,K}[t]}^\mathrm{relay}[t],\,\mathbf{c}_{i,l_{i,K}[t]}^\mathrm{relay}[t]\Bigr]
 \end{aligned}
+ \label{eq:obs_link}
 \\
 \mathbf{o}^\mathrm{R}[t]
 &=\Bigl[
 \bar{\mathbf{g}}_1^\mathrm{sel}[t],\,\bar{\mathbf{c}}_1^\mathrm{sel}[t],\,\mathbf{h}_1[t],
 \ldots,\, \bar{\mathbf{g}}_I^\mathrm{sel}[t],\,\bar{\mathbf{c}}_I^\mathrm{sel}[t],\,\mathbf{h}_I[t]
-\Bigr],\\
+\Bigr], \label{eq:obs_alloc}\\
 \mathbf{o}_i^\mathrm{Q}[t]
-&=\Bigl[\bar{\mathbf{g}}_i^\mathrm{sel}[t],\,\tilde R_i^\mathrm{tx}[t],\,q_i^\mathrm{prev}[t-1],\,1-s_i^\mathrm{prev}[t-1],\\
-&\qquad \sigma_i^\mathrm{srv}[t],\,\ell_i^\mathrm{prev}[t-1],\,p_i^{\mathrm{NLoS}}[t]\Bigr].
-\end{align*}
-with $\sigma_i^\mathrm{srv}[t]=\hat\alpha_i[t]\sigma_i^{\mathrm{tx}}[t]$, where $\hat\alpha_i[t]$ denotes the resource share assigned to stream $i$ by the resource-allocation stage; its construction is detailed in Section III-B. In the implementation, distances and angles are normalized by the area length and $90^\circ$, and rate-related quantities are normalized by a fixed rate scale before being fed to the neural policies. The three stages therefore share a common observation vocabulary while differing in whether they process candidate-path features, global selected-link features, or post-allocation service-rate information.
+&=\Bigl[\bar{\mathbf{g}}_i^\mathrm{sel}[t],\,\tilde R_i^\mathrm{tx}[t],\,U_i[t-1],\,1-s_i^\mathrm{prev}[t-1],\\
+&\qquad \sigma_i^\mathrm{srv}[t],\,\ell_i^\mathrm{prev}[t-1],\,p_i^{\mathrm{NLoS}}[t]\Bigr]. \label{eq:obs_qp}
+\end{align}
+with $\sigma_i^\mathrm{srv}[t]=\hat\alpha_i[t]\sigma_i^{\mathrm{tx}}[t]$, where $\hat\alpha_i[t]$ denotes the resource share assigned to stream $i$ by the resource-allocation stage; its construction is detailed in Section III-B. The three stages therefore share a common observation vocabulary while differing in whether they process candidate-path features, global selected-link features, or post-allocation service-rate information.
 
 \subsection{Relay Selection With a Top-$K$ Candidate Set}
 At the beginning of slot $t$, the coordinator estimates end-to-end rates using current geometry and one-slot delayed channel measurements. For each stream $i$, we first rank all other UAVs $l\in\mathcal{I}\setminus\{i\}$ according to the predicted end-to-end rate $\tilde r_{i,l}^{\mathrm{tx}}[t]$ and retain the top-$K$ relays, where $K$ is a design parameter denoting the number of relay candidates exposed to each link agent:
@@ -424,10 +428,10 @@ q_i^{\mathrm{out}}[t], & \text{otherwise}.
 \end{cases}
 \end{equation}
 
-The QP agent uses $\mathbf{o}_i^\mathrm{Q}[t]$, which augments the selected-link geometry and reliability features with the post-allocation service-rate prediction and previous-slot QoE feedback. The uncertainty indicators associated with the selected link, such as the throughput standard deviation and predicted NLoS probability, help the QP stage trade off aggressive FoV enhancement against stall avoidance.
+The QP agent uses $\mathbf{o}_i^\mathrm{Q}[t]$, which augments the selected-link geometry and reliability features with the post-allocation service-rate prediction and previous-slot utility and stall feedback. The uncertainty indicators associated with the selected link, such as the throughput standard deviation and predicted NLoS probability, help the QP stage trade off aggressive FoV enhancement against stall avoidance.
 
 \subsection{Hierarchical Training and Reward Design}
-The three stages are trained jointly with recurrent MAPPO-style policies. Recurrent policies are important because the environment is partially observed: the agents do not observe the instantaneous current large-scale loss realization or the exact pilot viewport, and must instead infer latent conditions from delayed CSI and QoE feedback.
+The three stages are trained jointly with recurrent PPO-style policies. Recurrent policies are important because the environment is partially observed: the agents do not observe the instantaneous current large-scale loss realization or the exact pilot viewport, and must instead infer latent conditions from delayed CSI and QoE feedback.
 
 For UAV $i$, the QoE-based reward is
 \begin{equation}
@@ -486,7 +490,7 @@ $w^\mathrm{qp}$ & $0.1$ \\
 \subsection{Simulation Setup}
 We consider real $360^\circ$ aerial video content and use scene-dependent bitrate profiles extracted from encoded videos. Unless otherwise stated, the default setting uses the baseline bitrate profile adopted in our experiments. We place pilots and UAVs in a $1000\,\mathrm{m}\times1000\,\mathrm{m}$ area and evaluate representative mission trajectories, including SAR-inspired TS and ESS mobility patterns as illustrated in Fig.~\ref{fig:sar_movement}. The UAV speed is fixed at $5\,\mathrm{m/s}$, and the altitude range is $90$--$110$ m.
 
-The proposed method is evaluated with five random seeds. The training configuration follows the current code: \texttt{rmappo} with recurrent policies, two-layer actor and critic networks with 128 hidden units per layer, one GRU layer, $5\times10^6$ environment steps, 40 rollout threads, 4 PPO epochs, 4 mini-batches, clipping parameter $0.3$, actor/critic learning rates of $1.5\times10^{-4}$ and $1.0\times10^{-4}$, and linearly decayed entropy regularization. The default configuration uses relay-enabled split-mode encoding, learning-based resource allocation, and a top-$K$ relay shortlist with $K=3$.
+The proposed method is evaluated with five random seeds. The training configuration follows the current code: recurrent PPO training implemented in the \texttt{rmappo} codepath, with two-layer actor and critic networks with 128 hidden units per layer, one GRU layer, $5\times10^6$ environment steps, 40 rollout threads, 4 PPO epochs, 4 mini-batches, clipping parameter $0.3$, actor/critic learning rates of $1.5\times10^{-4}$ and $1.0\times10^{-4}$, and linearly decayed entropy regularization. In the default hierarchical runs, the link-selection, resource-allocation, and QP stages use independent critics rather than a shared centralized MAPPO critic. The default configuration uses relay-enabled split-mode encoding, learning-based resource allocation, and a top-$K$ relay shortlist with $K=3$.
 
 Large-scale loss parameters and correlation distances depend on the LoS/NLoS state. For LoS, we use $(\mu_{1},\sigma_{1},d_{\mathrm{corr}}^{\mathrm{SF}})=(1.6,\sqrt{3.0},37\,\mathrm{m})$, and for NLoS we use $(\mu_{0},\sigma_{0},d_{\mathrm{corr}}^{\mathrm{SF}})=(23.0,\sqrt{8.0},50\,\mathrm{m})$.
 
@@ -529,7 +533,7 @@ Fig.~\ref{fig:qoe_component} breaks down the QoE into utility reward, temporal j
 We further examine robustness with respect to the number of UAVs and the QoE weights. Fig.~\ref{fig:sensitivity_analysis} shows that the proposed framework remains competitive across a wide range of settings. As the number of UAVs increases, relay diversity improves and the learned link-selection stage benefits from a richer set of candidate paths. When the stall penalty increases, the advantage of the proposed method becomes more pronounced because the learned resource-allocation stage and the uncertainty-aware QP controller jointly suppress aggressive but risky bitrate selections.
 
 \section{Conclusion}
-We considered infrastructure-less immersive $360^\circ$ FPV video transmission in delayed-CSI environments and proposed a hierarchical controller composed of top-$K$ relay selection, learning-based resource allocation, and region-based QP adaptation. By training the hierarchy with recurrent MAPPO-style policies and using content-aware bitrate lookup tables derived from real $360^\circ$ videos, the proposed framework improves QoE and reduces stalls compared with deterministic and relay-free baselines. Future work includes tighter integration with trajectory control and explicit latency-aware relay constraints.
+We considered infrastructure-less immersive $360^\circ$ FPV video transmission in delayed-CSI environments and proposed a hierarchical controller composed of top-$K$ relay selection, learning-based resource allocation, and region-based QP adaptation. By training the hierarchy with recurrent PPO-style policies and using content-aware bitrate lookup tables derived from real $360^\circ$ videos, the proposed framework improves QoE and reduces stalls compared with deterministic and relay-free baselines. Future work includes tighter integration with trajectory control and explicit latency-aware relay constraints.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

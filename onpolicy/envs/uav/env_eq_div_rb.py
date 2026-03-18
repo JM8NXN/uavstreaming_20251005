@@ -425,6 +425,7 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
                 self.stats_stall_penalty += self.stall_penalty
                 # self.prev_util[uav_index] = np.nan
                 self.prev_stall_flag_obs[uav_index] = 1.0
+                self.prev_quality_log_obs[uav_index] = 0.0
                 continue
 
             self.stats_n_sent_tiles += 1

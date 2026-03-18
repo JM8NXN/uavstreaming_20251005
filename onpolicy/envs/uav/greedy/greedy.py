@@ -340,6 +340,7 @@ class UAVStreamGreedyEnv():
             self.reward[stall] -= self.stall_penalty
             self.stats_stall_penalty += float(np.count_nonzero(stall)) * float(self.stall_penalty)
             self.prev_stall_flag_obs[stall] = 1.0
+            self.prev_quality_log_obs[stall] = 0.0
             self.previous_fov_bitrate_mean[stall] = 0.0
 
         success = ~stall

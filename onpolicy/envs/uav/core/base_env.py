@@ -538,6 +538,7 @@ class UAVStreamCoreEnv(gym.Env):
                 self.reward[stall] -= self.stall_penalty
                 self.stats_stall_penalty += float(np.count_nonzero(stall)) * float(self.stall_penalty)
                 self.prev_stall_flag_obs[stall] = 1.0
+                self.prev_quality_log_obs[stall] = 0.0
                 self.previous_fov_bitrate_mean[stall] = 0.0
 
             success = ~stall
@@ -605,6 +606,7 @@ class UAVStreamCoreEnv(gym.Env):
                     self.reward[uav_index] -= self.stall_penalty
                     self.stats_stall_penalty += self.stall_penalty
                     self.prev_stall_flag_obs[uav_index] = 1.0
+                    self.prev_quality_log_obs[uav_index] = 0.0
                     stall_flags_qp[uav_index] = 1.0
                     continue
 
