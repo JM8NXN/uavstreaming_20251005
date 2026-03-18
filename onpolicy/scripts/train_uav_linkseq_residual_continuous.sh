@@ -3,7 +3,7 @@
 
 set -eu
 
-env="uavstream106"
+env="uavstream107"
 movement_mode="ts"
 algo="rmappo"
 time_allocation_mode="residual_continuous"
@@ -73,7 +73,7 @@ for move in ${movement_mode}; do
                                     --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
                                     --uav_tx_psd_mw_per_mhz 5.0 \
-                                    --residual_mix 0.50 \
+                                    --residual_mix 1.0 \
                                     --link_candidate_count 3
                             done
                         done
