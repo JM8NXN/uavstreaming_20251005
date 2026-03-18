@@ -115,10 +115,16 @@ def make_train_env(all_args, env_cls):
 
 
 def make_eval_env(all_args, env_cls):
+    eval_seed_base = (
+        int(all_args.eval_seed_base)
+        if getattr(all_args, "eval_seed_base", None) is not None
+        else int(all_args.seed * 50000)
+    )
+
     def get_env_fn(rank):
         def init_env():
             env = env_cls(all_args)
-            env.seed(all_args.seed * 50000 + rank * 10000)
+            env.seed(eval_seed_base + rank * 10000)
             return env
         return init_env
     # if all_args.n_rollout_threads == 1:

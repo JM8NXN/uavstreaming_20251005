@@ -153,13 +153,13 @@ def worker(remote, parent_remote, env_fn_wrapper):
 
             remote.send((ob, reward, done, info))
         elif cmd == 'reset_link':
-            ob = env.reset_link()
+            ob = env.reset_link(seed=data) if data is not None else env.reset_link()
             remote.send(ob)
         elif cmd == 'step_link':
             ob = env.step_link(data)
             remote.send(ob)
         elif cmd == 'reset_allocator':
-            ob = env.reset_allocator()
+            ob = env.reset_allocator(seed=data) if data is not None else env.reset_allocator()
             remote.send(ob)
         elif cmd == 'step_allocator':
             ob = env.step_allocator(data)
@@ -174,7 +174,7 @@ def worker(remote, parent_remote, env_fn_wrapper):
                     ob = env.reset_link() if hasattr(env, 'reset_link') else env.reset_allocator()
             remote.send((ob, reward, done, info))
         elif cmd == 'reset':
-            ob = env.reset()
+            ob = env.reset(seed=data) if data is not None else env.reset()
             remote.send((ob))
         elif cmd == 'render':
             if data == "rgb_array":
@@ -286,21 +286,27 @@ class SubprocVecEnv(ShareVecEnv):
         obs, rews, dones, infos = zip(*results)
         return np.stack(obs), np.stack(rews), np.stack(dones), infos
 
-    def reset(self):
-        for remote in self.remotes:
-            remote.send(('reset', None))
+    def reset(self, seeds=None):
+        if seeds is None:
+            seeds = [None] * len(self.remotes)
+        for remote, seed in zip(self.remotes, seeds):
+            remote.send(('reset', seed))
         obs = [remote.recv() for remote in self.remotes]
         return np.stack(obs)
 
-    def reset_allocator(self):
-        for remote in self.remotes:
-            remote.send(('reset_allocator', None))
+    def reset_allocator(self, seeds=None):
+        if seeds is None:
+            seeds = [None] * len(self.remotes)
+        for remote, seed in zip(self.remotes, seeds):
+            remote.send(('reset_allocator', seed))
         obs = [remote.recv() for remote in self.remotes]
         return np.stack(obs)
 
-    def reset_link(self):
-        for remote in self.remotes:
-            remote.send(('reset_link', None))
+    def reset_link(self, seeds=None):
+        if seeds is None:
+            seeds = [None] * len(self.remotes)
+        for remote, seed in zip(self.remotes, seeds):
+            remote.send(('reset_link', seed))
         obs = [remote.recv() for remote in self.remotes]
         return np.stack(obs)
 
@@ -736,16 +742,31 @@ class DummyVecEnv(ShareVecEnv):
         self.actions = None
         return obs, rews, dones, infos
 
-    def reset(self):
-        obs = [env.reset() for env in self.envs]
+    def reset(self, seeds=None):
+        if seeds is None:
+            seeds = [None] * len(self.envs)
+        obs = [
+            env.reset(seed=seed) if seed is not None else env.reset()
+            for env, seed in zip(self.envs, seeds)
+        ]
         return np.array(obs)
 
-    def reset_allocator(self):
-        obs = [env.reset_allocator() for env in self.envs]
+    def reset_allocator(self, seeds=None):
+        if seeds is None:
+            seeds = [None] * len(self.envs)
+        obs = [
+            env.reset_allocator(seed=seed) if seed is not None else env.reset_allocator()
+            for env, seed in zip(self.envs, seeds)
+        ]
         return np.stack(obs)
 
-    def reset_link(self):
-        obs = [env.reset_link() for env in self.envs]
+    def reset_link(self, seeds=None):
+        if seeds is None:
+            seeds = [None] * len(self.envs)
+        obs = [
+            env.reset_link(seed=seed) if seed is not None else env.reset_link()
+            for env, seed in zip(self.envs, seeds)
+        ]
         return np.stack(obs)
 
     def step_link(self, link_actions):

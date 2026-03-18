@@ -616,14 +616,27 @@ class UAVRunnerHierSeq(Runner):
             action_env = np.stack(actions, axis=1)
         return action_env, next_rnn_states
 
+    def _eval_seed_base(self):
+        configured = getattr(self.all_args, "eval_seed_base", None)
+        if configured is not None:
+            return int(configured)
+        return int(self.all_args.seed * 50000)
+
+    def _eval_episode_seeds(self, batch_idx):
+        start = self._eval_seed_base() + batch_idx * self.n_eval_rollout_threads
+        return [start + rank for rank in range(self.n_eval_rollout_threads)]
+
     @torch.no_grad()
     def eval(self, total_num_steps):
         eval_episode_rewards = []
         ep_stats = []
         idv_lists = [[] for _ in range(self.num_agents)]
 
-        for _ in range(self.all_args.eval_episodes // self.n_eval_rollout_threads):
-            link_obs = np.asarray(self.eval_envs.reset_link(), dtype=np.float32)
+        for batch_idx in range(self.all_args.eval_episodes // self.n_eval_rollout_threads):
+            link_obs = np.asarray(
+                self.eval_envs.reset_link(seeds=self._eval_episode_seeds(batch_idx)),
+                dtype=np.float32,
+            )
             eval_rnn_states = np.zeros(
                 (self.n_eval_rollout_threads, self.num_agents, self.recurrent_N, self.hidden_size),
                 dtype=np.float32,

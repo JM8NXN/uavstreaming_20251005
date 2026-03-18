@@ -824,8 +824,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             )
         return np.concatenate([np.asarray(x, dtype=np.float32).reshape(-1) for x in components], axis=0)
 
-    def reset_link(self):
-        self._reset_episode_state()
+    def reset_link(self, seed=None):
+        self._reset_episode_state(seed=seed)
         self._reset_hierarchical_stage_stats()
         self._refresh_link_options()
         return self._get_link_obs()
@@ -855,10 +855,10 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._await_qp_stage = True
         return super()._get_obs().astype(np.float32)
 
-    def reset_allocator(self):
+    def reset_allocator(self, seed=None):
         if not self.use_allocator_stage:
             raise RuntimeError("Allocator stage is disabled for the current time_allocation_mode.")
-        link_obs = self.reset_link()
+        link_obs = self.reset_link(seed=seed)
         self.selected_link_idx[:] = self.greedy_link_idx
         self._apply_selected_link_state()
         self._await_link_stage = False
@@ -952,8 +952,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             full_obs.append(np.zeros(space.shape, dtype=np.float32))
         return np.array(full_obs, dtype=object)
 
-    def reset(self):
-        link_obs = self.reset_link()
+    def reset(self, seed=None):
+        link_obs = self.reset_link(seed=seed)
         return self._placeholder_full_obs(link_obs)
 
     def step(self, actions):

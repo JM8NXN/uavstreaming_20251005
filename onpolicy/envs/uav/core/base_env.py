@@ -1,5 +1,6 @@
 import math
 import warnings
+from statistics import NormalDist
 from typing import Optional
 import numpy as np
 import gym
@@ -393,6 +394,14 @@ class UAVStreamCoreEnv(gym.Env):
         self.hotspot_centers = None        # (n_uavs, 2)
         self.hotspot_traj    = None        # (episode_limit+1, n_uavs, 2)
         self._hotspot_t_idx  = 0           # precomputed traj の時間インデックス
+        self._base_seed = 1
+        self._episode_seed = None
+        self._world_rng = np.random.default_rng(self._base_seed)
+        self._channel_rng = np.random.default_rng(self._base_seed + 1)
+        self._gaze_rng = np.random.default_rng(self._base_seed + 2)
+        self._gaze_theta_noise = np.zeros((self.episode_limit, self.n_uavs), dtype=np.float64)
+        self._gaze_phi_mix = np.zeros((self.episode_limit, self.n_uavs), dtype=np.float64)
+        self._gaze_phi_unit = np.zeros((self.episode_limit, self.n_uavs), dtype=np.float64)
 
 
 
@@ -414,10 +423,31 @@ class UAVStreamCoreEnv(gym.Env):
         self._deprecation_warnings_issued.add(key)
 
     def seed(self, seed=None):
+        seed_value = 1 if seed is None else int(seed)
+        self._base_seed = seed_value
+        self._episode_seed = None
+        self._reset_rng_streams(seed_value)
+        return [seed_value]
+
+    def _reset_rng_streams(self, seed_value: int):
+        seed_seq = np.random.SeedSequence(int(seed_value))
+        world_seq, channel_seq, gaze_seq = seed_seq.spawn(3)
+        self._world_rng = np.random.default_rng(world_seq)
+        self._channel_rng = np.random.default_rng(channel_seq)
+        self._gaze_rng = np.random.default_rng(gaze_seq)
+
+    def set_episode_seed(self, seed):
         if seed is None:
-            np.random.seed(1)
-        else:
-            np.random.seed(seed)
+            return None
+        seed_value = int(seed)
+        self._episode_seed = seed_value
+        self._reset_rng_streams(seed_value)
+        return seed_value
+
+    def _prepare_episode_noise_tables(self):
+        self._gaze_theta_noise = self._gaze_rng.standard_normal((self.episode_limit, self.n_uavs))
+        self._gaze_phi_mix = self._gaze_rng.random((self.episode_limit, self.n_uavs))
+        self._gaze_phi_unit = self._gaze_rng.random((self.episode_limit, self.n_uavs))
 
     def _reset_episode_stats(self):
         self.steps = 0
@@ -452,10 +482,10 @@ class UAVStreamCoreEnv(gym.Env):
             self.pilot_positions[:, 2] = 0.0
 
             self.uav_positions[:, 0] = self.sweep_lane_x
-            self.uav_positions[:, 1] = np.random.uniform(
+            self.uav_positions[:, 1] = self._world_rng.uniform(
                 0.0, self.area_width, size=self.n_uavs
             )
-            self.uav_positions[:, 2] = np.random.uniform(
+            self.uav_positions[:, 2] = self._world_rng.uniform(
                 self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs
             )
 
@@ -464,14 +494,14 @@ class UAVStreamCoreEnv(gym.Env):
             self.uav_velocities[:, 1] = float(self.uav_speed_mps)
             self.uav_velocities[:, 2] = 0.0
         else:
-            self.pilot_positions[:, 0] = np.random.uniform(0, self.area_length, size=self.n_uavs)
-            self.pilot_positions[:, 1] = np.random.uniform(0, self.area_width, size=self.n_uavs)
+            self.pilot_positions[:, 0] = self._world_rng.uniform(0, self.area_length, size=self.n_uavs)
+            self.pilot_positions[:, 1] = self._world_rng.uniform(0, self.area_width, size=self.n_uavs)
             self.pilot_positions[:, 2] = 0.0
             self._init_hotspot_paths()   
 
             self.uav_positions[:, 0] = self.hotspot_traj[0, :, 0]
             self.uav_positions[:, 1] = self.hotspot_traj[0, :, 1]
-            self.uav_positions[:, 2] = np.random.uniform(self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs)
+            self.uav_positions[:, 2] = self._world_rng.uniform(self.z_UAV_low, self.z_UAV_upper, size=self.n_uavs)
 
             delta = self.hotspot_traj[1, :, :] - self.hotspot_traj[0, :, :]
             self.uav_velocities[:, 0] = delta[:, 0] / self.delta_t
@@ -492,7 +522,11 @@ class UAVStreamCoreEnv(gym.Env):
         self.los_state_p2u_prev = self.los_state_p2u.copy()
         self._last_uav_positions = self.uav_positions.copy()
 
-    def _reset_episode_state(self):
+    def _reset_episode_state(self, seed=None):
+        if seed is not None:
+            self.set_episode_seed(seed)
+        else:
+            self._episode_seed = None
         self._reset_episode_stats()
         self._initialize_episode_positions()
 
@@ -500,9 +534,10 @@ class UAVStreamCoreEnv(gym.Env):
         self._init_los_markov()
         self._init_shadowing()
         self._sync_prev_channel_state()
+        self._prepare_episode_noise_tables()
 
-    def reset(self):
-        self._reset_episode_state()
+    def reset(self, seed=None):
+        self._reset_episode_state(seed=seed)
         self._schedule_variant_default()
         self.total_transmission_rate     = self._link_capacity_last.copy()
         self.total_transmission_rate_obs = self._link_capacity_pred_last.copy()
@@ -665,6 +700,7 @@ class UAVStreamCoreEnv(gym.Env):
             "stats": self.get_stats(),
             "individual_reward": self.reward.copy(),      # shape (n_agents,)
             "episode_done": episode_finished,
+            "episode_seed": self._episode_seed,
             "stall_flags_qp": stall_flags_qp.copy(),
             "stall_rate_qp": stall_rate_qp,
         }
@@ -724,7 +760,7 @@ class UAVStreamCoreEnv(gym.Env):
             self._build_los_vectorizer()
         D = np.linalg.norm(self.pilot_positions[None,:,:] - self.uav_positions[:,None,:], axis=-1)  # (uav, pilot)
         pi0 = self._calc_los_prob_vec(self.uav_positions, self.pilot_positions, D)   
-        self.los_state_p2u = (np.random.rand(*pi0.shape) < pi0)
+        self.los_state_p2u = (self._channel_rng.random(pi0.shape) < pi0)
         self._pi_prev = pi0.copy()
         self._last_uav_positions = self.uav_positions.copy()
 
@@ -747,7 +783,7 @@ class UAVStreamCoreEnv(gym.Env):
         p01 = (1.0 - rho) * pi_bar
         p11 = rho + (1.0 - rho) * pi_bar
 
-        U = np.random.rand(*pi_cur.shape)
+        U = self._channel_rng.random(pi_cur.shape)
         curr = self.los_state_p2u
         next_state = np.where(curr, U < p11, U < p01)
 
@@ -761,14 +797,14 @@ class UAVStreamCoreEnv(gym.Env):
         muN, sigN = self.mean_eta_nlos, np.sqrt(self.variance_eta_nlos)
 
         # U2U: make symmetric shadowing (i->j == j->i)
-        tmp = np.random.normal(muL, sigL, size=(N, N))
+        tmp = self._channel_rng.normal(muL, sigL, size=(N, N))
         self.sf_u2u_db = 0.5 * (tmp + tmp.T)
         np.fill_diagonal(self.sf_u2u_db, 0.0)
 
         # P2U は LoS状態で切替
         mean_mat = np.where(self.los_state_p2u, muL, muN)
         std_mat  = np.where(self.los_state_p2u, sigL, sigN)
-        self.sf_p2u_db = np.random.normal(mean_mat, std_mat)
+        self.sf_p2u_db = self._channel_rng.normal(mean_mat, std_mat)
 
     def _update_shadowing_step(self):
         """
@@ -807,7 +843,7 @@ class UAVStreamCoreEnv(gym.Env):
         mean_cur  = np.where(self.los_state_p2u, muL, muN)  # mu_{s_t}
         sig_cur   = np.where(self.los_state_p2u, sigL, sigN)  # sigma_{s_t}
 
-        Z = np.random.normal(size=(N, N))
+        Z = self._channel_rng.normal(size=(N, N))
 
         # MS-AR1 update: keep correlation of (eta - mu_prev), then shift to mu_cur
         self.sf_p2u_db = mean_cur \
@@ -818,7 +854,7 @@ class UAVStreamCoreEnv(gym.Env):
         rho_u = np.exp(-disp / self.sf_corr_dist_los_m)      # (N,)
         rho_u2u = rho_u[:, None] * rho_u[None, :]           # (N, N)
 
-        Zu = np.random.normal(size=(N, N))
+        Zu = self._channel_rng.normal(size=(N, N))
         Zu = np.triu(Zu, 1)
         Zu = Zu + Zu.T
         np.fill_diagonal(Zu, 0.0)
@@ -1054,12 +1090,12 @@ class UAVStreamCoreEnv(gym.Env):
         Ly = float(self.area_width)
 
         # Decide orientation
-        vertical = (np.random.rand() < 0.5)
+        vertical = (self._world_rng.random() < 0.5)
 
         if vertical:
             # fixed x, move along y
-            x0 = np.random.uniform(0.0, Lx)
-            if np.random.rand() < 0.5:
+            x0 = self._world_rng.uniform(0.0, Lx)
+            if self._world_rng.random() < 0.5:
                 start = np.array([x0, 0.0], dtype=float)
                 dvec  = np.array([0.0, 1.0], dtype=float)  # up
                 max_len = Ly
@@ -1069,8 +1105,8 @@ class UAVStreamCoreEnv(gym.Env):
                 max_len = Ly
         else:
             # fixed y, move along x
-            y0 = np.random.uniform(0.0, Ly)
-            if np.random.rand() < 0.5:
+            y0 = self._world_rng.uniform(0.0, Ly)
+            if self._world_rng.random() < 0.5:
                 start = np.array([0.0, y0], dtype=float)
                 dvec  = np.array([1.0, 0.0], dtype=float)  # right
                 max_len = Lx
@@ -1123,7 +1159,7 @@ class UAVStreamCoreEnv(gym.Env):
         start = np.array(start, dtype=float)
 
         for _ in range(max_trials):
-            theta1 = np.random.uniform(0.0, 2.0 * math.pi)
+            theta1 = self._world_rng.uniform(0.0, 2.0 * math.pi)
             u1 = self._unit_from_angle(theta1)
             len1 = leg1_steps * speed
             len2 = leg2_steps * speed
@@ -1146,7 +1182,7 @@ class UAVStreamCoreEnv(gym.Env):
             if not good_u2:
                 continue
 
-            u2 = good_u2[np.random.randint(len(good_u2))]
+            u2 = good_u2[int(self._world_rng.integers(len(good_u2)))]
 
             # 実際のパスを離散的に構成
             path = np.zeros((n_steps, 2), dtype=float)
@@ -1176,8 +1212,8 @@ class UAVStreamCoreEnv(gym.Env):
         else:
             margin = margin_contour
 
-        x = np.random.uniform(margin, self.area_length - margin)
-        y = np.random.uniform(margin, self.area_width  - margin)
+        x = self._world_rng.uniform(margin, self.area_length - margin)
+        y = self._world_rng.uniform(margin, self.area_width  - margin)
         return np.array([x, y], dtype=float)
 
     def _init_hotspot_paths(self, max_trials: int = 200) -> None:
@@ -1210,7 +1246,7 @@ class UAVStreamCoreEnv(gym.Env):
             elif mode == "ts":
                 ptype = "TS"
             else:
-                ptype = "ES" if (np.random.rand() < 0.5) else "TS"
+                ptype = "ES" if (self._world_rng.random() < 0.5) else "TS"
 
             self.hotspot_types[i] = ptype
 
@@ -1415,13 +1451,15 @@ class UAVStreamCoreEnv(gym.Env):
         We additionally truncate vertical samples to [φU+φS, φU+φN] and physical [-pi/2, pi/2].
         """
         theta_u, phi_u = self._uav_heading_angles_rad(uav_index)
+        step_idx = min(max(int(self.steps), 0), max(self.episode_limit - 1, 0))
 
         # Horizontal (theta): normal around heading, then wrap to [-pi, pi)
-        theta_p = np.random.normal(theta_u, self.theta_sigma)
+        theta_noise = float(self._gaze_theta_noise[step_idx, uav_index])
+        theta_p = theta_u + self.theta_sigma * theta_noise
         theta_p = self._wrap_angle_rad(float(theta_p))
 
         # Vertical (phi): delta + Gaussian mixture
-        if np.random.rand() < self.p_phi:
+        if float(self._gaze_phi_mix[step_idx, uav_index]) < self.p_phi:
             phi_p = float(phi_u)
         else:
             mean_phi = float(phi_u + self.phi_bias)
@@ -1430,7 +1468,13 @@ class UAVStreamCoreEnv(gym.Env):
             # Truncate to scan limits and physical limits
             low = max(-math.pi / 2.0, float(phi_u + self.phi_S))
             high = min(math.pi / 2.0, float(phi_u + self.phi_N))
-            phi_p = self._sample_trunc_normal(mean=mean_phi, std=std_phi, low=low, high=high)
+            phi_p = self._sample_trunc_normal_from_unit(
+                mean=mean_phi,
+                std=std_phi,
+                low=low,
+                high=high,
+                unit=float(self._gaze_phi_unit[step_idx, uav_index]),
+            )
 
         u, v = self._angles_to_uv(theta_p, phi_p)
         return self._fov_mask_from_uv(u, v)
@@ -1482,15 +1526,22 @@ class UAVStreamCoreEnv(gym.Env):
         self._in_center_u = u
         self._in_center_v = v
 
-    def _sample_trunc_normal(self, mean, std, low, high):
+    def _sample_trunc_normal_from_unit(self, mean, std, low, high, unit):
         # Guard: invalid interval
         if low >= high:
             raise ValueError(f"low variable should be lower than high variable")
+        if std <= self.eps:
+            return float(np.clip(mean, low, high))
 
-        while True:
-            x = np.random.normal(mean, std)
-            if low <= x <= high:
-                return float(x)
+        dist = NormalDist(mu=float(mean), sigma=float(std))
+        cdf_low = dist.cdf(low)
+        cdf_high = dist.cdf(high)
+        if cdf_high <= cdf_low + self.eps:
+            return float(np.clip(mean, low, high))
+
+        p = cdf_low + float(np.clip(unit, 0.0, 1.0)) * (cdf_high - cdf_low)
+        p = min(max(p, 1e-12), 1.0 - 1e-12)
+        return float(dist.inv_cdf(p))
 
 
     def _compute_in_mask(

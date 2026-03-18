@@ -155,8 +155,8 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
 
         return arr
 
-    def reset_allocator(self):
-        super().reset()
+    def reset_allocator(self, seed=None):
+        super().reset(seed=seed)
         self.alpha_fairness_current = self.alpha_min
         self.stats_alpha_sum = 0.0
         self.stats_alpha_count = 0
@@ -215,8 +215,8 @@ class UAVStreamEqualDivisionSeqEnv(UAVStreamEqualDivisionEnv):
         return next_alloc_obs, reward_all, done_all, info
 
     # Compatibility API: allows old single-step callers to execute allocator->QP in one call.
-    def reset(self):
-        super().reset()
+    def reset(self, seed=None):
+        super().reset(seed=seed)
         self.alpha_fairness_current = self.alpha_min
         self._await_qp_stage = False
         self._qp_obs_after_step = super()._get_obs().astype(np.float32)
