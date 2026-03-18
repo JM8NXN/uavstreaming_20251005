@@ -5,7 +5,6 @@ env="non-tile-split"
 # movement_mode can be "sweep", "es", "ts", or "mix"
 movement_mode="sweep"
 
-scenario="uav"
 num_landmarks=3
 num_agents=5
 algo="rmappo"  # "mappo" や "ippo" も選べる
@@ -15,7 +14,7 @@ relay_mode="on"
 tile_split_mode="no_split"
 seed_max=5
 
-echo "scenario=${scenario}, algo=${algo}, exp=${exp}, seed_max=${seed_max}"
+echo "algo=${algo}, exp=${exp}, seed_max=${seed_max}"
 echo "target environment: ${env[@]}"
 echo "movement mode: ${movement_mode[@]}"
 echo "---------------------------------------------"
@@ -35,7 +34,6 @@ for seed in $(seq ${seed_max}); do
         --time_allocation_mode ${time_allocation_mode} \
         --relay_mode ${relay_mode} \
         --tile_split_mode ${tile_split_mode} \
-        --scenario_name ${scenario} \
         --num_agents ${num_agents} \
         --seed ${seed} \
         --n_training_threads 8 \

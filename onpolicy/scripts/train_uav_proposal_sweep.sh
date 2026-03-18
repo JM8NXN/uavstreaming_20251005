@@ -1,11 +1,9 @@
 #!/bin/sh
-# Run both chicago & miami scenarios sequentially.
+# Run the proposal baseline sweep across seeds.
 
 set -eu
 
 env="uavstream61"
-# 実行するシナリオ（スペース区切り）
-scenarios="chicago"
 
 # 固定の移動モード
 movement_mode="ts"     # "mix", "sweep", "ts", "es"
@@ -27,13 +25,12 @@ echo "---------------------------------------------"
 # ここで weight の候補を定義（1.0 と 2.0 の2パターン）
 weight_coeffs="0.6"
 
-for scenario in ${scenarios}; do
-    for w in ${weight_coeffs}; do
-        echo "=== scenario=${scenario}, algo=${algo}, exp=${exp}, weight=${w}, seeds=1..${seed_max} ==="
+for w in ${weight_coeffs}; do
+        echo "=== algo=${algo}, exp=${exp}, weight=${w}, seeds=1..${seed_max} ==="
 
         for seed in $(seq 1 "${seed_max}"); do
         # for seed in $(seq 5 5); do
-            echo "→ ${scenario} | seed ${seed} | weight_peak_drop=${w}, weight_space_jit=${w}"
+            echo "→ seed ${seed} | weight_peak_drop=${w}, weight_space_jit=${w}"
 
             CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
                 --wandb_name "jm8nxn-university-of-electro-communications" \
@@ -45,7 +42,6 @@ for scenario in ${scenarios}; do
                 --time_allocation_mode "${time_allocation_mode}" \
                 --relay_mode "${relay_mode}" \
                 --tile_split_mode "${tile_split_mode}" \
-                --scenario_name "${scenario}" \
                 --num_agents "${num_agents}" \
                 --seed "${seed}" \
                 --n_training_threads 8 \
@@ -73,6 +69,4 @@ for scenario in ${scenarios}; do
                 --weight_temp_jit 0.4 \
                 --weight_space_jit 0.6 \
                 --qp_penalty 0.1
-        done
-    done
 done

@@ -188,8 +188,7 @@ class UAVDQNRunner:
                 end = time.time()
                 fps = int(total_num_steps / max(end - start, 1e-6))
                 print(
-                    "\n Scenario {} Algo {} Exp {} updates {}/{} episodes, total num timesteps {}/{}, FPS {}.\n".format(
-                        self.all_args.scenario_name,
+                    "\n Algo {} Exp {} updates {}/{} episodes, total num timesteps {}/{}, FPS {}.\n".format(
                         self.algorithm_name,
                         self.experiment_name,
                         episode,

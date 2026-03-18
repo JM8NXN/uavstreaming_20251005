@@ -137,7 +137,7 @@ def make_eval_env(all_args, env_cls):
 
 def parse_args(args, parser):
     parser.add_argument('--scenario_name', type=str,
-                        default='chicago', help="Which scenario to run on")
+                        default='default', help="Deprecated compatibility argument for older UAV commands.")
     parser.add_argument('--num_agents', type=int,
                         default=5, help="number of players")
 
@@ -268,9 +268,6 @@ def main(args):
                     "use separated policies."
                 )
 
-    assert (all_args.share_policy == True and all_args.scenario_name == 'simple_speaker_listener') == False, (
-        "The simple_speaker_listener scenario can not use shared policy. Please check the config.py.")
-
     # cuda
     if all_args.cuda and torch.cuda.is_available():
         print("choose to use gpu...")
@@ -295,7 +292,7 @@ def main(args):
 
     # run dir
     run_dir = Path(os.path.split(os.path.dirname(os.path.abspath(__file__)))[0] + "/results") \
-            / all_args.env_name / all_args.algorithm_name / all_args.scenario_name \
+            / all_args.env_name / all_args.algorithm_name \
             / all_args.movement_mode / f"agents-{all_args.num_agents}" / penalty_tag \
             / all_args.experiment_name / job_type
     if not run_dir.exists():
@@ -306,7 +303,6 @@ def main(args):
     run_name = (
         f"{all_args.env_name}_"
         f"{all_args.algorithm_name}_"
-        f"{all_args.scenario_name}_"
         f"{all_args.movement_mode}_"
         f"{all_args.num_agents}agents_"
         f"{penalty_tag}_"
@@ -325,15 +321,8 @@ def main(args):
                          notes=socket.gethostname(),
                          name=run_name,
                          group=(
-                            # f"{all_args.scenario_name}-"
-                            # f"{job_type}-"
-                            # f"{all_args.env_name}-"
-                            # f"{all_args.scenario_name}-"
-                            # f"{all_args.movement_mode}-"
-                            # f"{penalty_tag}"
                             f"{all_args.env_name}_"
                             f"{all_args.algorithm_name}_"
-                            f"{all_args.scenario_name}_"
                             f"{all_args.movement_mode}_"
                             f"{all_args.num_agents}agents_"
                             f"{penalty_tag}_"

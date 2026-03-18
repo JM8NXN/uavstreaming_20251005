@@ -4,7 +4,6 @@
 set -eu
 
 env="uavstream102"
-scenarios="chicago"
 movement_mode="ts"
 algo="rmappo"
 time_allocation_mode="alpha_fixed"
@@ -26,9 +25,8 @@ fi
 echo "movement mode: ${movement_mode}"
 echo "---------------------------------------------"
 
-for scenario in ${scenarios}; do
-    for move in ${movement_mode}; do
-        echo "=== scenario=${scenario}, algo=${algo}, exp=${exp}, seeds=1..${seed_max} ==="
+for move in ${movement_mode}; do
+    echo "=== algo=${algo}, exp=${exp}, seeds=1..${seed_max} ==="
         for seed in $(seq 1 1); do
         # for seed in $(seq 2 "${seed_max}"); do
             for temp_weight in 0.4; do
@@ -36,7 +34,7 @@ for scenario in ${scenarios}; do
                     for stall_penalty in 15.0; do
                         for num_agents in 10; do
                             for bandwidth in 20e6; do
-                                echo "→ ${scenario} | seed ${seed} |"
+                                echo "→ seed ${seed} |"
 
                                 CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
                                     --wandb_name "jm8nxn-university-of-electro-communications" \
@@ -52,7 +50,6 @@ for scenario in ${scenarios}; do
                                     --link_selection_mode "${link_selection_mode}" \
                                     ${link_stage_flag} \
                                     --link_candidate_count "${link_candidate_count}" \
-                                    --scenario_name "${scenario}" \
                                     --num_agents "${num_agents}" \
                                     --seed "${seed}" \
                                     --n_training_threads 8 \
@@ -90,5 +87,4 @@ for scenario in ${scenarios}; do
                 done
             done
         done
-    done
 done

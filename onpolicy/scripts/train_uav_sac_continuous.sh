@@ -6,7 +6,6 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 env="uavstream-sac-continuous"
-scenario="chicago"
 algo="sac_continuous"
 exp="continuous"       # Box action space (env_continuous.py)
 time_allocation_mode="equal"
@@ -33,7 +32,7 @@ seed_max="${2:-3}"
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
 
-echo "[SAC-Continuous] scenario=${scenario}, movement_mode=${movement_mode}, exp=${exp}, seeds=1..${seed_max}"
+echo "[SAC-Continuous] movement_mode=${movement_mode}, exp=${exp}, seeds=1..${seed_max}"
 
 for seed in $(seq 1 "${seed_max}"); do
     echo "→ seed ${seed}"
@@ -45,7 +44,6 @@ for seed in $(seq 1 "${seed_max}"); do
         --time_allocation_mode "${time_allocation_mode}" \
         --relay_mode "${relay_mode}" \
         --tile_split_mode "${tile_split_mode}" \
-        --scenario_name "${scenario}" \
         --movement_mode "${movement_mode}" \
         --num_agents "${num_agents}" \
         --seed "${seed}" \
