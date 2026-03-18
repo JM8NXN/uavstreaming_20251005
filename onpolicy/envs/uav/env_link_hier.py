@@ -5,7 +5,6 @@ from onpolicy.envs.uav.core import UAVStreamCoreEnv, VariantSpec
 from onpolicy.envs.uav.core.base_env import _require_namespace_attrs
 from onpolicy.envs.uav.core.scheduler import (
     compute_share_equal,
-    compute_link_option_summary,
     compute_share_alpha_fair,
 )
 
@@ -416,6 +415,102 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             dtype=np.float64,
         )
 
+    def _compute_link_rate_matrices(self, use_prev: bool):
+        p2u_distance = np.maximum(np.asarray(self.p2u_distance.T, dtype=np.float64), float(self.d_min))
+        sf_p2u = np.asarray(self.sf_p2u_db_prev if use_prev else self.sf_p2u_db, dtype=np.float64)
+        direct_leg_rate = self._capacity_p2u_from_shadowing(p2u_distance, sf_p2u)
+        direct_rate = np.diag(direct_leg_rate).astype(np.float64, copy=False)
+
+        relay_rate = np.full((self.n_uavs, self.n_uavs), -np.inf, dtype=np.float64)
+        if self.relay_enabled:
+            u2u_distance = np.maximum(np.asarray(self.u2u_distance, dtype=np.float64), float(self.d_min))
+            sf_u2u = np.asarray(self.sf_u2u_db_prev if use_prev else self.sf_u2u_db, dtype=np.float64)
+            relay_leg_rate = self._capacity_u2u_from_shadowing(u2u_distance, sf_u2u)
+            relay_rate = (relay_leg_rate * direct_leg_rate.T) / np.maximum(
+                relay_leg_rate + direct_leg_rate.T,
+                float(self.eps),
+            )
+            np.fill_diagonal(relay_rate, -np.inf)
+
+        return direct_rate, relay_rate
+
+    def _compute_rate_moments(self, distance, mean_db, std_db, *, p2u: bool):
+        sf_samples = float(mean_db) + _GH_SQRT_TWO * float(std_db) * _GH_NODES
+        safe_distance = np.asarray(distance, dtype=np.float64)[..., None]
+        if p2u:
+            rate_samples = self._capacity_p2u_from_shadowing(safe_distance, sf_samples)
+        else:
+            rate_samples = self._capacity_u2u_from_shadowing(safe_distance, sf_samples)
+        mean_rate = _GH_INV_SQRT_PI * np.tensordot(rate_samples, _GH_WEIGHTS, axes=([-1], [0]))
+        second_rate = _GH_INV_SQRT_PI * np.tensordot(
+            np.square(rate_samples),
+            _GH_WEIGHTS,
+            axes=([-1], [0]),
+        )
+        return np.asarray(mean_rate, dtype=np.float64), np.asarray(second_rate, dtype=np.float64)
+
+    def _compute_direct_capacity_std_vector(self, current_nlos_prob):
+        p_nlos = np.clip(np.asarray(current_nlos_prob, dtype=np.float64), 0.0, 1.0)
+        p_los = 1.0 - p_nlos
+        diag_distance = np.asarray(np.diag(self.p2u_distance), dtype=np.float64)
+
+        mean_los, second_los = self._compute_rate_moments(
+            diag_distance,
+            self.mean_eta_los,
+            np.sqrt(self.variance_eta_los),
+            p2u=True,
+        )
+        mean_nlos, second_nlos = self._compute_rate_moments(
+            diag_distance,
+            self.mean_eta_nlos,
+            np.sqrt(self.variance_eta_nlos),
+            p2u=True,
+        )
+        mean_rate = p_los * mean_los + p_nlos * mean_nlos
+        second_rate = p_los * second_los + p_nlos * second_nlos
+        return np.sqrt(np.maximum(second_rate - np.square(mean_rate), 0.0))
+
+    def _compute_relay_capacity_std_matrix(self, current_nlos_prob):
+        relay_std = np.zeros((self.n_uavs, self.n_uavs), dtype=np.float64)
+        if not self.relay_enabled:
+            return relay_std
+
+        p_nlos = np.clip(np.asarray(current_nlos_prob, dtype=np.float64).T, 0.0, 1.0)
+        p_los = 1.0 - p_nlos
+        sigma_los = np.sqrt(self.variance_eta_los)
+        sigma_nlos = np.sqrt(self.variance_eta_nlos)
+        weight_grid = _GH_WEIGHTS[:, None] * _GH_WEIGHTS[None, :]
+
+        rate_u2u = self._capacity_u2u_from_shadowing(
+            np.asarray(self.u2u_distance, dtype=np.float64)[..., None],
+            float(self.mean_eta_los) + _GH_SQRT_TWO * float(sigma_los) * _GH_NODES,
+        )
+
+        def relay_state_stats(mean_db, std_db):
+            rate_p2u = self._capacity_p2u_from_shadowing(
+                np.asarray(self.p2u_distance, dtype=np.float64)[..., None],
+                float(mean_db) + _GH_SQRT_TWO * float(std_db) * _GH_NODES,
+            )
+            relay_rate = (rate_u2u[..., :, None] * rate_p2u[..., None, :]) / np.maximum(
+                rate_u2u[..., :, None] + rate_p2u[..., None, :],
+                float(self.eps),
+            )
+            mean_rate = _GH_INV_PI * np.tensordot(relay_rate, weight_grid, axes=([2, 3], [0, 1]))
+            second_rate = _GH_INV_PI * np.tensordot(
+                np.square(relay_rate),
+                weight_grid,
+                axes=([2, 3], [0, 1]),
+            )
+            return np.asarray(mean_rate, dtype=np.float64), np.asarray(second_rate, dtype=np.float64)
+
+        mean_los, second_los = relay_state_stats(self.mean_eta_los, sigma_los)
+        mean_nlos, second_nlos = relay_state_stats(self.mean_eta_nlos, sigma_nlos)
+        mean_rate = p_los * mean_los + p_nlos * mean_nlos
+        second_rate = p_los * second_los + p_nlos * second_nlos
+        relay_std = np.sqrt(np.maximum(second_rate - np.square(mean_rate), 0.0))
+        np.fill_diagonal(relay_std, 0.0)
+        return relay_std
+
     def _compute_current_nlos_probability_matrix(self):
         prev_positions = getattr(self, "_last_uav_positions", None)
         if prev_positions is None:
@@ -444,67 +539,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         snr = (float(self.tx_psd_w_per_hz) * path_gain) / float(self.noise_psd_a2a_w_per_hz)
         return float(self.total_bandwidth) * np.log2(1.0 + np.maximum(snr, float(self.eps)))
 
-    def _compute_p2u_rate_moments(self, distance, mean_db, std_db):
-        if float(std_db) <= float(self.eps):
-            rate = self._capacity_p2u_from_shadowing(distance, np.asarray([float(mean_db)], dtype=np.float64))[0]
-            return float(rate), float(rate * rate)
-        sf_samples = float(mean_db) + _GH_SQRT_TWO * float(std_db) * _GH_NODES
-        rate_samples = self._capacity_p2u_from_shadowing(distance, sf_samples)
-        mean_rate = _GH_INV_SQRT_PI * np.sum(_GH_WEIGHTS * rate_samples)
-        second_rate = _GH_INV_SQRT_PI * np.sum(_GH_WEIGHTS * np.square(rate_samples))
-        return float(mean_rate), float(second_rate)
-
-    def _compute_u2u_rate_moments(self, distance, mean_db, std_db):
-        if float(std_db) <= float(self.eps):
-            rate = self._capacity_u2u_from_shadowing(distance, np.asarray([float(mean_db)], dtype=np.float64))[0]
-            return float(rate), float(rate * rate)
-        sf_samples = float(mean_db) + _GH_SQRT_TWO * float(std_db) * _GH_NODES
-        rate_samples = self._capacity_u2u_from_shadowing(distance, sf_samples)
-        mean_rate = _GH_INV_SQRT_PI * np.sum(_GH_WEIGHTS * rate_samples)
-        second_rate = _GH_INV_SQRT_PI * np.sum(_GH_WEIGHTS * np.square(rate_samples))
-        return float(mean_rate), float(second_rate)
-
-    def _compute_direct_capacity_std(self, flow_idx, current_nlos_prob):
-        p_nlos = float(np.clip(current_nlos_prob, 0.0, 1.0))
-        p_los = 1.0 - p_nlos
-        mean_los, second_los = self._compute_p2u_rate_moments(
-            self.p2u_distance[flow_idx, flow_idx],
-            self.mean_eta_los,
-            np.sqrt(self.variance_eta_los),
-        )
-        mean_nlos, second_nlos = self._compute_p2u_rate_moments(
-            self.p2u_distance[flow_idx, flow_idx],
-            self.mean_eta_nlos,
-            np.sqrt(self.variance_eta_nlos),
-        )
-        mean_rate = p_los * mean_los + p_nlos * mean_nlos
-        second_rate = p_los * second_los + p_nlos * second_nlos
-        return float(np.sqrt(max(float(second_rate - mean_rate ** 2), 0.0)))
-
-    def _compute_relay_capacity_std(self, flow_idx, relay_idx, current_nlos_prob):
-        p_nlos = float(np.clip(current_nlos_prob, 0.0, 1.0))
-        p_los = 1.0 - p_nlos
-        u2u_mean_db = self.mean_eta_los
-        u2u_std_db = np.sqrt(self.variance_eta_los)
-        sf_u2u_samples = float(u2u_mean_db) + _GH_SQRT_TWO * float(u2u_std_db) * _GH_NODES
-        rate_u2u = self._capacity_u2u_from_shadowing(self.u2u_distance[flow_idx, relay_idx], sf_u2u_samples)
-        weight_u2u = _GH_WEIGHTS[:, None]
-
-        def relay_moments_for_state(mean_db, std_db):
-            sf_p2u_samples = float(mean_db) + _GH_SQRT_TWO * float(std_db) * _GH_NODES
-            rate_p2u = self._capacity_p2u_from_shadowing(self.p2u_distance[flow_idx, relay_idx], sf_p2u_samples)
-            weight_grid = weight_u2u * _GH_WEIGHTS[None, :]
-            relay_rate = (rate_u2u[:, None] * rate_p2u[None, :]) / np.maximum(rate_u2u[:, None] + rate_p2u[None, :], float(self.eps))
-            mean_rate = _GH_INV_PI * np.sum(weight_grid * relay_rate)
-            second_rate = _GH_INV_PI * np.sum(weight_grid * np.square(relay_rate))
-            return float(mean_rate), float(second_rate)
-
-        mean_los, second_los = relay_moments_for_state(self.mean_eta_los, np.sqrt(self.variance_eta_los))
-        mean_nlos, second_nlos = relay_moments_for_state(self.mean_eta_nlos, np.sqrt(self.variance_eta_nlos))
-        mean_rate = p_los * mean_los + p_nlos * mean_nlos
-        second_rate = p_los * second_los + p_nlos * second_nlos
-        return float(np.sqrt(max(float(second_rate - mean_rate ** 2), 0.0)))
-
     def _refresh_residual_link_option_features(self):
         self.link_option_is_relay.fill(0.0)
         self.link_option_current_los_flag.fill(0.0)
@@ -516,25 +550,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         current_nlos_prob = self._compute_current_nlos_probability_matrix()
         # Observable LoS feature uses the previous-step measured state, not the current hidden state.
         prev_los_flag = getattr(self, "los_state_p2u_prev", self.los_state_p2u).astype(np.float64)
-        direct_std = np.zeros(self.n_uavs, dtype=np.float64)
-        relay_std = np.zeros((self.n_uavs, self.n_uavs), dtype=np.float64)
-
-        for flow_idx in range(self.n_uavs):
-            direct_std[flow_idx] = self._compute_direct_capacity_std(
-                flow_idx,
-                current_nlos_prob[flow_idx, flow_idx],
-            )
-
-        if self.relay_enabled:
-            for flow_idx in range(self.n_uavs):
-                for relay_idx in range(self.n_uavs):
-                    if relay_idx == flow_idx:
-                        continue
-                    relay_std[flow_idx, relay_idx] = self._compute_relay_capacity_std(
-                        flow_idx,
-                        relay_idx,
-                        current_nlos_prob[relay_idx, flow_idx],
-                    )
+        direct_std = self._compute_direct_capacity_std_vector(np.diag(current_nlos_prob))
+        relay_std = self._compute_relay_capacity_std_matrix(current_nlos_prob)
 
         for flow_idx in range(self.n_uavs):
             self.link_option_current_los_flag[flow_idx, 0] = prev_los_flag[flow_idx, flow_idx]
@@ -687,24 +704,41 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._await_qp_stage = False
 
     def _refresh_link_options(self):
-        (
-            relay_candidates,
-            link_option_pred,
-            link_option_real,
-            best_relay,
-            relay_mode,
-            _best_pred,
-            _best_real,
-            greedy_link_idx,
-        ) = compute_link_option_summary(
-            n_uavs=int(self.n_uavs),
-            total_bandwidth=float(self.total_bandwidth),
-            eps=float(self.eps),
-            snr_p2u=self._snr_p2u,
-            snr_u2u=self._snr_u2u,
-            relay_enabled=self.relay_enabled,
-            topk=self.n_link_candidates,
-        )
+        n_uavs = int(self.n_uavs)
+        n_candidates = int(self.n_link_candidates)
+        self_idx = np.arange(n_uavs, dtype=np.int64)
+
+        direct_pred_rate, relay_pred_rate = self._compute_link_rate_matrices(use_prev=True)
+        direct_real_rate, relay_real_rate = self._compute_link_rate_matrices(use_prev=False)
+
+        relay_candidates = np.broadcast_to(self_idx[:, None], (n_uavs, n_candidates)).copy()
+        relay_option_pred = np.broadcast_to(direct_pred_rate[:, None], (n_uavs, n_candidates)).astype(np.float64, copy=True)
+        relay_option_real = np.broadcast_to(direct_real_rate[:, None], (n_uavs, n_candidates)).astype(np.float64, copy=True)
+        best_relay = self_idx.copy()
+        relay_mode = np.zeros(n_uavs, dtype=np.int64)
+        greedy_link_idx = np.zeros(n_uavs, dtype=np.int64)
+
+        if self.relay_enabled:
+            ranked_relays = np.argsort(relay_pred_rate, axis=1)[:, ::-1]
+            n_ranked = min(n_candidates, ranked_relays.shape[1])
+            if n_ranked > 0:
+                top_relays = ranked_relays[:, :n_ranked]
+                top_pred = np.take_along_axis(relay_pred_rate, top_relays, axis=1)
+                top_real = np.take_along_axis(relay_real_rate, top_relays, axis=1)
+                valid_top = np.isfinite(top_pred)
+                relay_candidates[:, :n_ranked] = np.where(valid_top, top_relays, self_idx[:, None])
+                relay_option_pred[:, :n_ranked] = np.where(valid_top, top_pred, direct_pred_rate[:, None])
+                relay_option_real[:, :n_ranked] = np.where(valid_top, top_real, direct_real_rate[:, None])
+
+            best_relay_idx = np.argmax(relay_pred_rate, axis=1)
+            best_relay_rate = relay_pred_rate[self_idx, best_relay_idx]
+            use_relay = np.isfinite(best_relay_rate) & (best_relay_rate > direct_pred_rate)
+            best_relay = np.where(use_relay, best_relay_idx, self_idx)
+            relay_mode = use_relay.astype(np.int64)
+            greedy_link_idx = relay_mode.copy()
+
+        link_option_pred = np.concatenate([direct_pred_rate[:, None], relay_option_pred], axis=1)
+        link_option_real = np.concatenate([direct_real_rate[:, None], relay_option_real], axis=1)
 
         self.relay_candidates[:] = relay_candidates
         self.link_option_pred[:] = link_option_pred
