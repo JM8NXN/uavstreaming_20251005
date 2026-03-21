@@ -12,6 +12,7 @@ _GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(5)
 _GH_SQRT_TWO = np.sqrt(2.0)
 _GH_INV_SQRT_PI = 1.0 / np.sqrt(np.pi)
 _GH_INV_PI = 1.0 / np.pi
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2"))
 
 
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
@@ -59,7 +60,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             owner=self.__class__.__name__,
         )
 
-        self.use_link_stage = getattr(args, "link_selection_mode", "greedy_best") == "rl_top2"
+        self.use_link_stage = getattr(args, "link_selection_mode", "greedy_best") in _HIER_LINK_SELECTION_MODES
         self.n_link_agents = self.n_uavs if self.use_link_stage else 0
         self.time_allocation_mode = args.time_allocation_mode
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES

@@ -63,6 +63,7 @@ HIER_ALLOCATOR_MODES = (
     "target_rate_discrete",
     "target_rate_continuous",
 )
+HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2")
 
 
 def _is_seq_mode(all_args):
@@ -70,7 +71,7 @@ def _is_seq_mode(all_args):
 
 
 def _is_hier_link_mode(all_args):
-    return all_args.link_selection_mode == "rl_top2"
+    return all_args.link_selection_mode in HIER_LINK_SELECTION_MODES
 
 
 def _uses_hierarchical_allocator_env(all_args):
@@ -193,7 +194,10 @@ def main(args):
             )
 
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
-        raise ValueError("--use_mappo_for_link_selection is supported only with --link_selection_mode rl_top2.")
+        raise ValueError(
+            "--use_mappo_for_link_selection is supported only with "
+            "--link_selection_mode rl_topk (legacy alias: rl_top2)."
+        )
 
     if uses_hier_runner:
         if int(all_args.link_candidate_count) < 1:

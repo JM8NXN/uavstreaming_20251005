@@ -7,6 +7,8 @@ from argparse import Namespace
 from onpolicy.runner.separated.base_runner import Runner
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2"))
+
 
 def _t2n(x):
     return x.detach().cpu().numpy()
@@ -18,7 +20,7 @@ class UAVRunnerHierSeq(Runner):
     def __init__(self, config):
         all_args = config["all_args"]
         self.n_uavs = int(all_args.num_agents)
-        self.use_link_stage = getattr(all_args, "link_selection_mode", "greedy_best") == "rl_top2"
+        self.use_link_stage = getattr(all_args, "link_selection_mode", "greedy_best") in _HIER_LINK_SELECTION_MODES
         self.use_allocator_stage = all_args.time_allocation_mode in (
             "alpha_fairness",
             "residual_discrete",

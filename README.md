@@ -4,7 +4,7 @@ This repository contains a multi-agent UAV video-streaming environment and train
 
 For the UAV experiments, the wireless resource model is intentionally abstracted as an OFDMA-based share-relaxed model: each step uses a frequency-flat effective link over the total bandwidth, and the scheduler allocates continuous orthogonal resource shares over the bandwidth-time resource without explicit RB-level scheduling or frequency selectivity.
 
-The main training entrypoint is [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py). The repository supports deterministic `alpha_fixed` allocation, sequential `alpha_fairness` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_top2`. Legacy `equal` and `maxmin` allocation names are still accepted as compatibility aliases. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
+The main training entrypoint is [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py). The repository supports deterministic `alpha_fixed` allocation, sequential `alpha_fairness` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_topk`. Legacy `equal`, `maxmin`, and `rl_top2` names are still accepted as compatibility aliases. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
 
 This repository is adapted from the MAPPO/on-policy codebase and extended for UAV streaming experiments.
 
@@ -13,7 +13,7 @@ This repository is adapted from the MAPPO/on-policy codebase and extended for UA
 - UAV streaming environment variants under [onpolicy/envs/uav](onpolicy/envs/uav)
 - On-policy and off-policy training support through [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py)
 - Sequential `alpha_fairness` mode for two-stage allocation
-- Hierarchical top-k relay link selection via `rl_top2`
+- Hierarchical top-k relay link selection via `rl_topk`
 - Unit tests for the link scheduler and hierarchical link environment
 
 ## Repository layout
@@ -88,8 +88,8 @@ python onpolicy/scripts/train/train_uav.py \
 Representative shell-script entrypoints:
 
 - [train_uav_proposal_hotspot.sh](onpolicy/scripts/train_uav_proposal_hotspot.sh): hotspot RMAPPO run with deterministic `alpha_fixed` allocation (`alpha=1.0`), relay enabled, and tile split
-- [train_uav_linkseq.sh](onpolicy/scripts/train_uav_linkseq.sh): hierarchical link-selection run with `rl_top2` and tile split
-- [train_uav_linkseq_qp.sh](onpolicy/scripts/train_uav_linkseq_qp.sh): hierarchical link-selection run with `rl_top2` and single-QP encoding
+- [train_uav_linkseq.sh](onpolicy/scripts/train_uav_linkseq.sh): hierarchical link-selection run with `rl_topk` and tile split
+- [train_uav_linkseq_qp.sh](onpolicy/scripts/train_uav_linkseq_qp.sh): hierarchical link-selection run with `rl_topk` and single-QP encoding
 - [train_uav_lagppo_continuous_alphafair_split.sh](onpolicy/scripts/train_uav_lagppo_continuous_alphafair_split.sh): continuous Lagrangian PPO example for `alpha_fairness`
 
 ## Experiment modes and important flags
@@ -103,9 +103,9 @@ Representative shell-script entrypoints:
 - `fixed_alpha`: deterministic alpha value used when `time_allocation_mode=alpha_fixed`; `1.0` gives equal share and `-1.0` reproduces max-min
 - `relay_mode`: `on` or `off` to enable or disable relay transmission
 - `tile_split_mode`: `split` for tile-wise encoding or `no_split` for single-QP encoding
-- `link_selection_mode`: `greedy_best` for heuristic link selection or `rl_top2` for hierarchical RL-based selection
-- `link_candidate_count`: number of relay candidates exposed when `link_selection_mode=rl_top2`
-- `use_mappo_for_link_selection`: when used with `rl_top2`, enables a centralized critic only for the link-selection stage; allocator and QP stages stay decentralized
+- `link_selection_mode`: `greedy_best` for heuristic link selection or `rl_topk` for hierarchical RL-based selection (`rl_top2` is a legacy alias)
+- `link_candidate_count`: number of relay candidates exposed when `link_selection_mode=rl_topk`
+- `use_mappo_for_link_selection`: when used with `rl_topk`, enables a centralized critic only for the link-selection stage; allocator and QP stages stay decentralized
 - `alpha_min`, `alpha_bins`, `alpha_max`: discrete action range for the allocator agent in `alpha_fairness`
 
 See [onpolicy/config.py](onpolicy/config.py) for the full argument list.
@@ -121,9 +121,9 @@ Resource-model caveat:
 
 The CLI accepts many combinations, but [onpolicy/scripts/train/train_uav.py](onpolicy/scripts/train/train_uav.py) enforces additional constraints:
 
-- `rl_top2` currently supports only discrete `rmappo`
-- `rl_top2` requires `link_candidate_count >= 1`
-- `rl_top2` ignores the global `use_centralized_V` runner setting; use `--use_mappo_for_link_selection` to enable only-link CTDE
+- `rl_topk` currently supports only discrete `rmappo`
+- `rl_topk` requires `link_candidate_count >= 1`
+- `rl_topk` ignores the global `use_centralized_V` runner setting; use `--use_mappo_for_link_selection` to enable only-link CTDE
 - `alpha_fairness` supports only `rmappo`, `lagppo`, `lagppo_continuous`, `idqn`, `dqn`, and `sac_discrete`
 - `sac_continuous` is not supported with `alpha_fairness`
 - For `rmappo`, `lagppo`, and `lagppo_continuous` in `alpha_fairness`, centralized-V must be disabled

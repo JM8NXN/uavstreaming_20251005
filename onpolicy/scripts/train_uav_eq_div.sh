@@ -9,7 +9,7 @@ algo="rmappo"
 time_allocation_mode="equal"
 relay_mode="on"
 tile_split_mode="split"
-link_selection_mode="rl_top2"
+link_selection_mode="rl_topk"
 link_candidate_count=4
 seed_max=5
 

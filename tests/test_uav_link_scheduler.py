@@ -25,7 +25,7 @@ from onpolicy.envs.uav.core.scheduler import (
 )
 
 
-def test_compute_link_option_summary_orders_top2_candidates():
+def test_compute_link_option_summary_orders_topk_candidates():
     direct_snr = np.array([3.0, 3.0, 3.0, 3.0], dtype=np.float64)
     relay_u2u = np.array(
         [

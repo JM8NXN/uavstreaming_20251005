@@ -11,6 +11,8 @@ from tensorboardX import SummaryWriter
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 from onpolicy.utils.util import update_linear_schedule
 
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2"))
+
 def _t2n(x):
     return x.detach().cpu().numpy()
 
@@ -138,7 +140,7 @@ class Runner(object):
         time_mode = getattr(self.all_args, "time_allocation_mode", None)
         if time_mode not in allocator_modes:
             return False
-        if getattr(self.all_args, "link_selection_mode", None) == "rl_top2":
+        if getattr(self.all_args, "link_selection_mode", None) in _HIER_LINK_SELECTION_MODES:
             return agent_id == int(getattr(self.all_args, "num_agents", -1))
         return agent_id == self.num_agents - 1
 

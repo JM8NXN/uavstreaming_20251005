@@ -39,7 +39,7 @@ def _make_args(
     use_mappo_for_link_selection=False,
     time_allocation_mode="alpha_fairness",
     allocator_action_dist="gaussian_softmax",
-    link_selection_mode="rl_top2",
+    link_selection_mode="rl_topk",
 ):
     return Namespace(
         env_name="uavstreaming",
@@ -174,7 +174,7 @@ def _make_runner(
     use_mappo_for_link_selection=False,
     time_allocation_mode="alpha_fairness",
     allocator_action_dist="gaussian_softmax",
-    link_selection_mode="rl_top2",
+    link_selection_mode="rl_topk",
 ):
     args = _make_args(
         tmp_path,

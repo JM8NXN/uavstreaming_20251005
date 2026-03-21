@@ -42,7 +42,7 @@ def _make_args(
         fixed_alpha=fixed_alpha,
         relay_mode="on",
         tile_split_mode=tile_split_mode,
-        link_selection_mode="rl_top2",
+        link_selection_mode="rl_topk",
         link_candidate_count=link_candidate_count,
         num_agents=num_agents,
         episode_length=4,
