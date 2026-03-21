@@ -22,17 +22,16 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         (
             "alpha_fairness",
             "residual_continuous",
+            "dirichlet",
         )
     )
     _RESIDUAL_MODES = frozenset(("residual_continuous",))
+    _DIRICHLET_MODES = frozenset(("dirichlet",))
     _ALLOCATOR_MODE_CODE = {
         None: 0.0,
         "alpha_fairness": 1.0,
         "residual_continuous": 2.0,
-    }
-    _ALLOCATOR_ACTION_DIST_CODE = {
-        "gaussian_softmax": 0.0,
-        "dirichlet": 1.0,
+        "dirichlet": 3.0,
     }
     _ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS = (1.25, 1.50, 2.00, 2.50)
     _ALLOCATOR_L1_THRESHOLDS = (0.10, 0.20, 0.30)
@@ -56,11 +55,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.time_allocation_mode = args.time_allocation_mode
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES
         self.use_residual_allocator = self.time_allocation_mode in self._RESIDUAL_MODES
-        self.allocator_action_dist = str(getattr(args, "allocator_action_dist", "gaussian_softmax"))
-        self.use_dirichlet_residual_allocator = (
-            self.use_residual_allocator and self.allocator_action_dist == "dirichlet"
-        )
-        self.use_residual_obs_extension = self.use_residual_allocator
+        self.use_dirichlet_allocator = self.time_allocation_mode in self._DIRICHLET_MODES
+        self.use_residual_obs_extension = self.use_residual_allocator or self.use_dirichlet_allocator
         self.n_allocator_agents = 1 if self.use_allocator_stage else 0
         self.n_qp_agents = self.n_uavs
         self.alloc_agent_idx = self.n_link_agents if self.use_allocator_stage else None
@@ -117,7 +113,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             alloc_obs_dim = 3 * self.n_uavs
 
         alloc_obs_space = self._make_box_obs_space(alloc_obs_dim)
-        if self.use_residual_allocator:
+        if self.use_residual_allocator or self.use_dirichlet_allocator:
             alloc_action_space = spaces.Box(
                 low=0.0,
                 high=1.0,
@@ -765,10 +761,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             raise RuntimeError("Invalid stage order: call step_link() before step_allocator().")
 
         if self.use_residual_allocator:
-            if self.use_dirichlet_residual_allocator:
-                share = self._share_from_allocator_action(allocator_action)
-            else:
-                share = self._compute_residual_share(allocator_action)
+            share = self._compute_residual_share(allocator_action)
+        elif self.use_dirichlet_allocator:
+            share = self._share_from_allocator_action(allocator_action)
         else:
             self.alpha_fairness_current = self._alpha_from_allocator_action(allocator_action)
             self.stats_alpha_sum += float(self.alpha_fairness_current)
@@ -902,9 +897,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 stats["alpha_mean"] = self.stats_alpha_sum / float(max(self.stats_alpha_count, 1))
             stats["allocator_reward"] = self.stats_allocator_reward / float(max(self.steps, 1))
             stats["allocator_mode"] = float(self._ALLOCATOR_MODE_CODE.get(self.time_allocation_mode, 0.0))
-            stats["allocator_action_dist"] = float(
-                self._ALLOCATOR_ACTION_DIST_CODE.get(self.allocator_action_dist, 0.0)
-            )
             stats["allocator_share_entropy"] = (
                 self.stats_allocator_share_entropy_sum / float(max(self.stats_allocator_share_count, 1))
             )
