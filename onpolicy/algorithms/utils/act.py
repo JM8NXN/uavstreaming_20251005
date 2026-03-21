@@ -1,4 +1,4 @@
-from .distributions import Bernoulli, Categorical, DiagGaussian
+from .distributions import Bernoulli, Categorical, DiagGaussian, Dirichlet
 import torch
 import torch.nn as nn
 
@@ -15,6 +15,7 @@ class ACTLayer(nn.Module):
         self.mixed_action = False
         self.multi_discrete = False
         self.mujoco_box = False
+        self.dirichlet_box = False
         self.action_type = action_space.__class__.__name__
 
         if action_space.__class__.__name__ == "Discrete":
@@ -23,7 +24,16 @@ class ACTLayer(nn.Module):
         elif action_space.__class__.__name__ == "Box":
             self.mujoco_box = True
             action_dim = action_space.shape[0]
-            self.action_out = DiagGaussian(inputs_dim, action_dim, use_orthogonal, gain)
+            use_dirichlet = (
+                args is not None
+                and getattr(args, "agent_role", "") == "allocator"
+                and getattr(args, "allocator_action_dist", "gaussian_softmax") == "dirichlet"
+            )
+            if use_dirichlet:
+                self.dirichlet_box = True
+                self.action_out = Dirichlet(inputs_dim, action_dim, use_orthogonal, gain)
+            else:
+                self.action_out = DiagGaussian(inputs_dim, action_dim, use_orthogonal, gain)
         elif action_space.__class__.__name__ == "MultiBinary":
             action_dim = action_space.shape[0]
             self.action_out = Bernoulli(inputs_dim, action_dim, use_orthogonal, gain)
@@ -108,6 +118,9 @@ class ACTLayer(nn.Module):
                 action_prob = action_logit.probs
                 action_probs.append(action_prob)
             action_probs = torch.cat(action_probs, -1)
+        elif self.mujoco_box:
+            action_logits = self.action_out(x)
+            action_probs = action_logits.probs if hasattr(action_logits, "probs") else action_logits.mean
         else:
             action_logits = self.action_out(x, available_actions)
             action_probs = action_logits.probs

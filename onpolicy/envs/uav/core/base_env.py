@@ -595,36 +595,40 @@ class UAVStreamCoreEnv(gym.Env):
                 self.previous_fov_bitrate_mean[success] = br_tile[success]
                 self.stats_n_sent_tiles += int(np.count_nonzero(success))
         else:
+            acts = np.asarray(actions, dtype=np.int64)
+            if acts.ndim == 1:
+                acts = acts.reshape(self.n_uavs, -1)
+
+            self.qp_in[:] = acts[:, 0] + self.qp_min
+            self.qp_out[:] = acts[:, 1] + self.qp_min
+            self.width_horizon[:] = acts[:, 2]
+            self.width_vertical_north[:] = acts[:, 3]
+            self.width_vertical_south[:] = acts[:, 4]
+
+            self.stats_in_qp += int(np.sum(self.qp_in))
+            self.stats_out_qp += int(np.sum(self.qp_out))
+            self.stats_horizon_action += int(np.sum(self.width_horizon))
+            self.stats_vertical_north_action += int(np.sum(self.width_vertical_north))
+            self.stats_vertical_south_action += int(np.sum(self.width_vertical_south))
+
+            diff = self.qp_in - self.qp_out
+            positive_diff = diff > 0
+            if np.any(positive_diff):
+                penalties = diff[positive_diff] * float(self.qp_penalty)
+                self.reward[positive_diff] -= penalties
+                self.stats_inout_penalty += float(np.sum(penalties))
+
+            self.stats_in_out_same += int(np.sum(self.qp_in == self.qp_out))
+            fov_tile_count = int(self.all_fov_tiles)
+
             for uav_index in range(self.n_uavs):
-                self.qp_in[uav_index] = int(actions[uav_index][0]) + self.qp_min
-                self.qp_out[uav_index] = int(actions[uav_index][1]) + self.qp_min
-                self.width_horizon[uav_index] = int(actions[uav_index][2])
-                self.width_vertical_north[uav_index] = int(actions[uav_index][3])
-                self.width_vertical_south[uav_index] = int(actions[uav_index][4])
-
-                self.stats_in_qp += self.qp_in[uav_index]
-                self.stats_out_qp += self.qp_out[uav_index]
-                self.stats_horizon_action += self.width_horizon[uav_index]
-                self.stats_vertical_north_action += self.width_vertical_north[uav_index]
-                self.stats_vertical_south_action += self.width_vertical_south[uav_index]
-
-                diff = self.qp_in[uav_index] - self.qp_out[uav_index]
-                if diff > 0:
-                    self.stats_inout_penalty += diff * self.qp_penalty
-                    self.reward[uav_index] -= diff * self.qp_penalty
-
-                if self.qp_in[uav_index] == self.qp_out[uav_index]:
-                    self.stats_in_out_same += 1
-
                 self._update_in_center_from_heading(uav_index)
-
-                in_mask, _ = self.get_in_out_masks(
+                in_rect = self._current_in_rect(
                     self.width_horizon[uav_index],
                     self.width_vertical_north[uav_index],
                     self.width_vertical_south[uav_index],
-                    wrap_horizontal=True,
                 )
-                n_tiles_in = int(in_mask.sum())
+                n_tiles_in = int(in_rect[1] * in_rect[3])
                 n_tiles_out = self.n_all_tiles - n_tiles_in
 
                 qp_in = int(self.qp_in[uav_index])
@@ -646,14 +650,13 @@ class UAVStreamCoreEnv(gym.Env):
                     continue
 
                 self.stats_n_sent_tiles += 1
-                fov_mask = self.generate_fov_matrix(uav_index)
-                f_count = int(fov_mask.sum())
-                den = float(max(f_count, 1))
-                n_fov_in = int(in_mask[fov_mask].sum())
+                fov_rect = self._fov_rect_for_uav(uav_index)
+                den = float(max(fov_tile_count, 1))
+                n_fov_in = self._count_rect_overlap(in_rect, fov_rect)
                 p = n_fov_in / den
 
                 current_bitrate_mean = (
-                    n_fov_in * br_tile_in_bps + (f_count - n_fov_in) * br_tile_out_bps
+                    n_fov_in * br_tile_in_bps + (fov_tile_count - n_fov_in) * br_tile_out_bps
                 ) / den
 
                 self.stats_fov_in_ratio_sum += p
@@ -1411,61 +1414,69 @@ class UAVStreamCoreEnv(gym.Env):
         Fixed-count FoV selection:
         Always returns exactly (fov_m_tiles x fov_n_tiles) tiles.
         """
+        return self._rect_mask_from_spec(*self._fov_rect_from_uv(u, v))
+
+    @staticmethod
+    def _interval_overlap_len(start_a: int, len_a: int, start_b: int, len_b: int) -> int:
+        end_a = int(start_a) + int(len_a)
+        end_b = int(start_b) + int(len_b)
+        return max(0, min(end_a, end_b) - max(int(start_a), int(start_b)))
+
+    @staticmethod
+    def _split_wrapped_interval(start: int, length: int, size: int):
+        start = int(start)
+        length = int(length)
+        size = int(size)
+        if length <= 0:
+            return ()
+        if length >= size:
+            return ((0, size),)
+
+        wrapped_start = start % size
+        end = wrapped_start + length
+        if end <= size:
+            return ((wrapped_start, length),)
+        return ((wrapped_start, size - wrapped_start), (0, end - size))
+
+    def _wrapped_interval_overlap_len(self, start_a: int, len_a: int, start_b: int, len_b: int, size: int) -> int:
+        total = 0
+        for seg_a_start, seg_a_len in self._split_wrapped_interval(start_a, len_a, size):
+            for seg_b_start, seg_b_len in self._split_wrapped_interval(start_b, len_b, size):
+                total += self._interval_overlap_len(seg_a_start, seg_a_len, seg_b_start, seg_b_len)
+        return total
+
+    def _rect_mask_from_spec(self, r_start: int, nrows: int, c_start: int, ncols: int) -> np.ndarray:
         M, N = self.m_tiles, self.n_tiles
-        vh, hw = self.fov_m_tiles, self.fov_n_tiles
-
-        du = hw / float(N)
-        dv = vh / float(M)
-
-        # FoV window start (normalized)
-        u0 = u - 0.5 * du
-        v0 = v - 0.5 * dv
-
-        # --- keep vertical window inside [0,1-dv]
-        # (this keeps exactly vh rows)
-        v0 = max(0.0, min(1.0 - dv, v0))
-
-        # --- horizontal wraps naturally
-        u0 = u0 % 1.0
-
-        # Start indices (tile boundaries are k/M, k/N)
-        r_start = int(math.floor((v0 + self.eps) * M))
-        r_start = max(0, min(M - vh, r_start))
-        rows = np.arange(r_start, r_start + vh, dtype=int)
-
-        c_start = int(math.floor((u0 + self.eps) * N)) % N
-        cols = (c_start + np.arange(hw, dtype=int)) % N
-
+        rows = np.arange(int(r_start), int(r_start) + int(nrows), dtype=int)
+        cols = (int(c_start) + np.arange(int(ncols), dtype=int)) % N
         mask = np.zeros((M, N), dtype=bool)
         mask[np.ix_(rows, cols)] = True
-
-        # sanity check (optional)
-        # assert int(mask.sum()) == vh * hw
         return mask
 
-    def generate_fov_matrix(self, uav_index: int):
-        """
-        Aerial pilot viewing model:
-          Eq.(5): θP ~ N(θU, (θH/1.96)^2)
-          Eq.(6): φP = φU w.p. pφ, else φP ~ N(φU + (φN+φS)/2, (|φN-φS|/3.92)^2)
-        We additionally truncate vertical samples to [φU+φS, φU+φN] and physical [-pi/2, pi/2].
-        """
+    def _fov_rect_from_uv(self, u: float, v: float) -> tuple[int, int, int, int]:
+        M, N = self.m_tiles, self.n_tiles
+        vh, hw = self.fov_m_tiles, self.fov_n_tiles
+        du = hw / float(N)
+        dv = vh / float(M)
+        u0 = (u - 0.5 * du) % 1.0
+        v0 = max(0.0, min(1.0 - dv, v - 0.5 * dv))
+        r_start = int(math.floor((v0 + self.eps) * M))
+        r_start = max(0, min(M - vh, r_start))
+        c_start = int(math.floor((u0 + self.eps) * N)) % N
+        return int(r_start), int(vh), int(c_start), int(hw)
+
+    def _fov_rect_for_uav(self, uav_index: int) -> tuple[int, int, int, int]:
         theta_u, phi_u = self._uav_heading_angles_rad(uav_index)
         step_idx = min(max(int(self.steps), 0), max(self.episode_limit - 1, 0))
 
-        # Horizontal (theta): normal around heading, then wrap to [-pi, pi)
         theta_noise = float(self._gaze_theta_noise[step_idx, uav_index])
-        theta_p = theta_u + self.theta_sigma * theta_noise
-        theta_p = self._wrap_angle_rad(float(theta_p))
+        theta_p = self._wrap_angle_rad(float(theta_u + self.theta_sigma * theta_noise))
 
-        # Vertical (phi): delta + Gaussian mixture
         if float(self._gaze_phi_mix[step_idx, uav_index]) < self.p_phi:
             phi_p = float(phi_u)
         else:
             mean_phi = float(phi_u + self.phi_bias)
             std_phi = float(self.phi_sigma)
-
-            # Truncate to scan limits and physical limits
             low = max(-math.pi / 2.0, float(phi_u + self.phi_S))
             high = min(math.pi / 2.0, float(phi_u + self.phi_N))
             phi_p = self._sample_trunc_normal_from_unit(
@@ -1477,7 +1488,25 @@ class UAVStreamCoreEnv(gym.Env):
             )
 
         u, v = self._angles_to_uv(theta_p, phi_p)
-        return self._fov_mask_from_uv(u, v)
+        return self._fov_rect_from_uv(u, v)
+
+    def _count_rect_overlap(self, rect_a: tuple[int, int, int, int], rect_b: tuple[int, int, int, int]) -> int:
+        row_a, nrows_a, col_a, ncols_a = rect_a
+        row_b, nrows_b, col_b, ncols_b = rect_b
+        row_overlap = self._interval_overlap_len(row_a, nrows_a, row_b, nrows_b)
+        if row_overlap <= 0:
+            return 0
+        col_overlap = self._wrapped_interval_overlap_len(col_a, ncols_a, col_b, ncols_b, self.n_tiles)
+        return int(row_overlap * col_overlap)
+
+    def generate_fov_matrix(self, uav_index: int):
+        """
+        Aerial pilot viewing model:
+          Eq.(5): θP ~ N(θU, (θH/1.96)^2)
+          Eq.(6): φP = φU w.p. pφ, else φP ~ N(φU + (φN+φS)/2, (|φN-φS|/3.92)^2)
+        We additionally truncate vertical samples to [φU+φS, φU+φN] and physical [-pi/2, pi/2].
+        """
+        return self._rect_mask_from_spec(*self._fov_rect_for_uav(uav_index))
     
     def _wrap_angle_rad(self, x: float) -> float:
         """Wrap angle to [-pi, pi)."""
@@ -1559,6 +1588,18 @@ class UAVStreamCoreEnv(gym.Env):
         - For wh>0: grid-line centered (even #tiles)
         - For wh=0: tile-centered (1 tile)
         """
+        return self._rect_mask_from_spec(
+            *self._in_rect_from_uv(u, v, width_horizon, width_v_north, width_v_south)
+        )
+
+    def _in_rect_from_uv(
+        self,
+        u: float,
+        v: float,
+        width_horizon: int,
+        width_v_north: int,
+        width_v_south: int,
+    ) -> tuple[int, int, int, int]:
         M, N = self.m_tiles, self.n_tiles
         wh = int(width_horizon)
         wn = int(width_v_north)
@@ -1604,21 +1645,20 @@ class UAVStreamCoreEnv(gym.Env):
         c_start = int(math.floor((u0 + self.eps) * N)) % N
         r_start = int(math.floor((v0 + self.eps) * M))
         r_start = max(0, min(M - nrows, r_start))
+        return int(r_start), int(nrows), int(c_start), int(ncols)
 
-        rows = np.arange(r_start, r_start + nrows, dtype=int)
-        cols = (c_start + np.arange(ncols, dtype=int)) % N
-
-        mask = np.zeros((M, N), dtype=bool)
-        mask[np.ix_(rows, cols)] = True
-        return mask
+    def _current_in_rect(self, width_horizon, width_v_north, width_v_south) -> tuple[int, int, int, int]:
+        u = (self._in_center_u % 1.0)
+        v = min(max(self._in_center_v, 0.0), 1.0)
+        return self._in_rect_from_uv(u, v, width_horizon, width_v_north, width_v_south)
 
     def get_in_out_masks(self, width_horizon, width_v_north, width_v_south, wrap_horizontal=True):
         # center is the expected mean you already compute in _update_in_center_from_heading
         # so convert that mean angles to (u,v) once and store, or recompute here.
-        u = (self._in_center_u % 1.0)
-        v = min(max(self._in_center_v, 0.0), 1.0)
-
-        in_mask = self._compute_in_mask(u, v, width_horizon, width_v_north, width_v_south)
+        _ = wrap_horizontal
+        in_mask = self._rect_mask_from_spec(
+            *self._current_in_rect(width_horizon, width_v_north, width_v_south)
+        )
         out_mask = ~in_mask
         return in_mask, out_mask
 

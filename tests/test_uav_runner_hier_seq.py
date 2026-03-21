@@ -30,10 +30,17 @@ if "wandb" not in sys.modules:
 
 from onpolicy.envs.env_wrappers import DummyVecEnv  # noqa: E402
 from onpolicy.envs.uav.env_link_hier import UAVStreamLinkHierEnv  # noqa: E402
+from onpolicy.algorithms.utils.distributions import Dirichlet  # noqa: E402
 from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq  # noqa: E402
 
 
-def _make_args(tmp_path, use_mappo_for_link_selection=False):
+def _make_args(
+    tmp_path,
+    use_mappo_for_link_selection=False,
+    time_allocation_mode="alpha_fairness",
+    allocator_action_dist="gaussian_softmax",
+    link_selection_mode="rl_top2",
+):
     return Namespace(
         env_name="uavstreaming",
         scenario_name="chicago",
@@ -131,11 +138,11 @@ def _make_args(tmp_path, use_mappo_for_link_selection=False):
         eval_only=False,
         bitrate_profile="scene3",
         min_rate_margin=5.0,
-        time_allocation_mode="alpha_fairness",
+        time_allocation_mode=time_allocation_mode,
         fixed_alpha=1.0,
         relay_mode="on",
         tile_split_mode="split",
-        link_selection_mode="rl_top2",
+        link_selection_mode=link_selection_mode,
         link_candidate_count=2,
         use_mappo_for_link_selection=use_mappo_for_link_selection,
         alpha_min=1.0,
@@ -144,6 +151,7 @@ def _make_args(tmp_path, use_mappo_for_link_selection=False):
         residual_bins=7,
         residual_mix=0.35,
         allocator_softmax_temp=1.0,
+        allocator_action_dist=allocator_action_dist,
         target_rate_bins=5,
         weight_temp_jit=0.4,
         weight_space_jit=1.0,
@@ -161,8 +169,20 @@ def _make_args(tmp_path, use_mappo_for_link_selection=False):
     )
 
 
-def _make_runner(tmp_path, use_mappo_for_link_selection=False):
-    args = _make_args(tmp_path, use_mappo_for_link_selection=use_mappo_for_link_selection)
+def _make_runner(
+    tmp_path,
+    use_mappo_for_link_selection=False,
+    time_allocation_mode="alpha_fairness",
+    allocator_action_dist="gaussian_softmax",
+    link_selection_mode="rl_top2",
+):
+    args = _make_args(
+        tmp_path,
+        use_mappo_for_link_selection=use_mappo_for_link_selection,
+        time_allocation_mode=time_allocation_mode,
+        allocator_action_dist=allocator_action_dist,
+        link_selection_mode=link_selection_mode,
+    )
     envs = DummyVecEnv([lambda: UAVStreamLinkHierEnv(args)])
     config = {
         "all_args": args,
@@ -229,6 +249,119 @@ def test_one_step_hier_runner_smoke(tmp_path, use_link_mappo):
         train_infos = runner.train()
 
         assert len(train_infos) == runner.num_agents
+        for info in train_infos:
+            assert info is not None
+    finally:
+        envs.close()
+
+
+def test_dirichlet_allocator_uses_specialized_policy_head(tmp_path):
+    runner, envs = _make_runner(
+        tmp_path,
+        time_allocation_mode="residual_continuous",
+        allocator_action_dist="dirichlet",
+    )
+    try:
+        alloc_head = runner.policy[runner.alloc_agent_id].actor.act
+        assert alloc_head.dirichlet_box
+        assert isinstance(alloc_head.action_out, Dirichlet)
+
+        for agent_id in runner.link_agent_ids + runner.qp_agent_ids:
+            assert not runner.policy[agent_id].actor.act.dirichlet_box
+    finally:
+        envs.close()
+
+
+def test_one_step_hier_runner_smoke_with_dirichlet_allocator(tmp_path):
+    runner, envs = _make_runner(
+        tmp_path,
+        time_allocation_mode="residual_continuous",
+        allocator_action_dist="dirichlet",
+    )
+    try:
+        link_obs = runner.warmup()
+        link_data = runner._collect_group(0, link_obs, runner.link_agent_ids)
+        stage_obs = np.asarray(envs.step_link(link_data["actions_env"]), dtype=np.float32)
+
+        runner._insert_pending_allocator(stage_obs)
+        alloc_data = runner._collect_group(0, stage_obs, [runner.alloc_agent_id])
+        qp_obs = np.asarray(envs.step_allocator(alloc_data["actions_env"]), dtype=np.float32)
+
+        runner._insert_pending_qp(qp_obs)
+        qp_data = runner._collect_group(0, qp_obs, runner.qp_agent_ids)
+        next_link_obs, rewards, dones, _infos = envs.step_qp(qp_data["actions_env"])
+        next_link_obs = np.asarray(next_link_obs, dtype=np.float32)
+        rewards = np.asarray(rewards, dtype=np.float32)
+        dones = np.asarray(dones, dtype=bool)
+
+        runner._insert_link_transitions(link_data, next_link_obs, rewards, dones)
+        runner._record_pending_allocator(alloc_data, rewards, dones)
+        runner._record_pending_qp(qp_data, rewards, dones)
+        runner._flush_pending_terminal()
+
+        runner.compute()
+        train_infos = runner.train()
+
+        assert len(train_infos) == runner.num_agents
+        for info in train_infos:
+            assert info is not None
+    finally:
+        envs.close()
+
+
+def test_greedy_link_residual_dirichlet_uses_allocator_and_qp_only(tmp_path):
+    runner, envs = _make_runner(
+        tmp_path,
+        time_allocation_mode="residual_continuous",
+        allocator_action_dist="dirichlet",
+        link_selection_mode="greedy_best",
+    )
+    try:
+        assert runner.link_agent_ids == []
+        assert runner.alloc_agent_id == 0
+        assert runner.qp_agent_ids == [1, 2, 3]
+        assert runner.num_agents == 4
+
+        alloc_head = runner.policy[runner.alloc_agent_id].actor.act
+        assert alloc_head.dirichlet_box
+        assert isinstance(alloc_head.action_out, Dirichlet)
+
+        alloc_obs = runner.warmup()
+        assert alloc_obs.shape[1] == envs.observation_space[runner.alloc_agent_id].shape[0]
+    finally:
+        envs.close()
+
+
+def test_one_step_greedy_link_dirichlet_allocator_runner_smoke(tmp_path):
+    runner, envs = _make_runner(
+        tmp_path,
+        time_allocation_mode="residual_continuous",
+        allocator_action_dist="dirichlet",
+        link_selection_mode="greedy_best",
+    )
+    try:
+        alloc_obs = runner.warmup()
+
+        runner._insert_pending_allocator(alloc_obs)
+        alloc_data = runner._collect_group(0, alloc_obs, [runner.alloc_agent_id])
+        qp_obs = np.asarray(envs.step_allocator(alloc_data["actions_env"]), dtype=np.float32)
+
+        runner._insert_pending_qp(qp_obs)
+        qp_data = runner._collect_group(0, qp_obs, runner.qp_agent_ids)
+        next_alloc_obs, rewards, dones, _infos = envs.step_qp(qp_data["actions_env"])
+        next_alloc_obs = np.asarray(next_alloc_obs, dtype=np.float32)
+        rewards = np.asarray(rewards, dtype=np.float32)
+        dones = np.asarray(dones, dtype=bool)
+
+        runner._record_pending_allocator(alloc_data, rewards, dones)
+        runner._record_pending_qp(qp_data, rewards, dones)
+        runner._flush_pending_terminal()
+
+        runner.compute()
+        train_infos = runner.train()
+
+        assert len(train_infos) == runner.num_agents
+        assert next_alloc_obs.shape[1] == envs.observation_space[runner.alloc_agent_id].shape[0]
         for info in train_infos:
             assert info is not None
     finally:

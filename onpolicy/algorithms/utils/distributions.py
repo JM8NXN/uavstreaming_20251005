@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from .util import init
 
 """
@@ -37,6 +38,24 @@ class FixedNormal(torch.distributions.Normal):
         return super().entropy().sum(-1)
 
     def mode(self):
+        return self.mean
+
+
+class FixedDirichlet(torch.distributions.Dirichlet):
+    def log_probs(self, actions):
+        eps = torch.finfo(actions.dtype).eps
+        safe_actions = torch.clamp(actions, min=eps)
+        safe_actions = safe_actions / safe_actions.sum(dim=-1, keepdim=True).clamp_min(eps)
+        return super().log_prob(safe_actions).unsqueeze(-1)
+
+    def entropy(self):
+        return super().entropy()
+
+    def mode(self):
+        return self.mean
+
+    @property
+    def probs(self):
         return self.mean
 
 
@@ -89,6 +108,22 @@ class DiagGaussian(nn.Module):
 
         action_logstd = self.logstd(zeros)
         return FixedNormal(action_mean, action_logstd.exp())
+
+
+class Dirichlet(nn.Module):
+    def __init__(self, num_inputs, num_outputs, use_orthogonal=True, gain=0.01):
+        super(Dirichlet, self).__init__()
+
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][use_orthogonal]
+
+        def init_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain)
+
+        self.fc_concentration = init_(nn.Linear(num_inputs, num_outputs))
+
+    def forward(self, x):
+        concentration = F.softplus(self.fc_concentration(x)) + 1.0e-3
+        return FixedDirichlet(concentration)
 
 
 class Bernoulli(nn.Module):

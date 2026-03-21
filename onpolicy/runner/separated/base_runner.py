@@ -3,6 +3,7 @@ import time
 import wandb
 import os
 import numpy as np
+from argparse import Namespace
 from itertools import chain
 import torch
 from tensorboardX import SummaryWriter
@@ -90,8 +91,9 @@ class Runner(object):
         self.policy = []
         for agent_id in range(self.num_agents):
             share_observation_space = self._get_agent_share_observation_space(agent_id)
+            policy_args = self._get_policy_args(agent_id)
             # policy network
-            po = Policy(self.all_args,
+            po = Policy(policy_args,
                         self.envs.observation_space[agent_id],
                         share_observation_space,
                         self.envs.action_space[agent_id],
@@ -117,6 +119,28 @@ class Runner(object):
 
     def _use_centralized_v_for_agent(self, agent_id):
         return bool(self.use_centralized_V)
+
+    def _get_policy_args(self, agent_id):
+        policy_args = Namespace(**vars(self.all_args))
+        policy_args.agent_role = "agent"
+        if self._is_allocator_agent(agent_id):
+            policy_args.agent_role = "allocator"
+        return policy_args
+
+    def _is_allocator_agent(self, agent_id):
+        allocator_modes = {
+            "alpha_fairness",
+            "residual_discrete",
+            "residual_continuous",
+            "target_rate_discrete",
+            "target_rate_continuous",
+        }
+        time_mode = getattr(self.all_args, "time_allocation_mode", None)
+        if time_mode not in allocator_modes:
+            return False
+        if getattr(self.all_args, "link_selection_mode", None) == "rl_top2":
+            return agent_id == int(getattr(self.all_args, "num_agents", -1))
+        return agent_id == self.num_agents - 1
 
     def _get_agent_share_observation_space(self, agent_id):
         if self._use_centralized_v_for_agent(agent_id):

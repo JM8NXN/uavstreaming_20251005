@@ -504,6 +504,9 @@ def get_config():
         help="Mixture weight between equal share and the residual allocator policy share.")
     parser.add_argument("--allocator_softmax_temp", type=float, default=1.0,
         help="Softmax temperature used when converting residual allocator logits into shares.")
+    parser.add_argument("--allocator_action_dist", type=str, default="gaussian_softmax",
+        choices=["gaussian_softmax", "dirichlet"],
+        help="Action distribution used by the residual_continuous allocator.")
     parser.add_argument("--target_rate_bins", type=int, default=5,
         help="Number of discrete bins per UAV for the target-rate allocator.")
     

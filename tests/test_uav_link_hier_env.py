@@ -35,6 +35,7 @@ def _make_args(
     residual_mix=0.35,
     allocator_softmax_temp=1.0,
     target_rate_bins=5,
+    allocator_action_dist="gaussian_softmax",
 ):
     return Namespace(
         time_allocation_mode=time_allocation_mode,
@@ -68,7 +69,207 @@ def _make_args(
         residual_mix=residual_mix,
         allocator_softmax_temp=allocator_softmax_temp,
         target_rate_bins=target_rate_bins,
+        allocator_action_dist=allocator_action_dist,
     )
+
+
+def _legacy_fov_mask_from_uv(env, u: float, v: float) -> np.ndarray:
+    M, N = env.m_tiles, env.n_tiles
+    vh, hw = env.fov_m_tiles, env.fov_n_tiles
+    du = hw / float(N)
+    dv = vh / float(M)
+    u0 = (u - 0.5 * du) % 1.0
+    v0 = max(0.0, min(1.0 - dv, v - 0.5 * dv))
+    r_start = int(np.floor((v0 + env.eps) * M))
+    r_start = max(0, min(M - vh, r_start))
+    c_start = int(np.floor((u0 + env.eps) * N)) % N
+    rows = np.arange(r_start, r_start + vh, dtype=int)
+    cols = (c_start + np.arange(hw, dtype=int)) % N
+    mask = np.zeros((M, N), dtype=bool)
+    mask[np.ix_(rows, cols)] = True
+    return mask
+
+
+def _legacy_generate_fov_matrix(env, uav_index: int) -> np.ndarray:
+    theta_u, phi_u = env._uav_heading_angles_rad(uav_index)
+    step_idx = min(max(int(env.steps), 0), max(env.episode_limit - 1, 0))
+    theta_noise = float(env._gaze_theta_noise[step_idx, uav_index])
+    theta_p = env._wrap_angle_rad(float(theta_u + env.theta_sigma * theta_noise))
+
+    if float(env._gaze_phi_mix[step_idx, uav_index]) < env.p_phi:
+        phi_p = float(phi_u)
+    else:
+        mean_phi = float(phi_u + env.phi_bias)
+        std_phi = float(env.phi_sigma)
+        low = max(-np.pi / 2.0, float(phi_u + env.phi_S))
+        high = min(np.pi / 2.0, float(phi_u + env.phi_N))
+        phi_p = env._sample_trunc_normal_from_unit(
+            mean=mean_phi,
+            std=std_phi,
+            low=low,
+            high=high,
+            unit=float(env._gaze_phi_unit[step_idx, uav_index]),
+        )
+
+    u, v = env._angles_to_uv(theta_p, phi_p)
+    return _legacy_fov_mask_from_uv(env, u, v)
+
+
+def _legacy_in_mask_from_uv(env, u: float, v: float, width_horizon: int, width_v_north: int, width_v_south: int):
+    M, N = env.m_tiles, env.n_tiles
+    wh = int(width_horizon)
+    wn = int(width_v_north)
+    ws = int(width_v_south)
+
+    if wh <= 0:
+        ncols = 1
+        left_tiles = 0
+        tile_centered_h = True
+    else:
+        ncols = min(2 * wh, N)
+        left_tiles = ncols // 2
+        tile_centered_h = False
+
+    if (wn + ws) <= 0:
+        nrows = 1
+        up_tiles = 0
+        tile_centered_v = True
+    else:
+        nrows = min(wn + ws, M)
+        up_tiles = min(wn, nrows)
+        tile_centered_v = False
+
+    if tile_centered_h:
+        u0 = (u - 0.5 * (1.0 / N)) % 1.0
+    else:
+        u0 = (u - (left_tiles / float(N))) % 1.0
+
+    if tile_centered_v:
+        v0 = v - 0.5 * (1.0 / M)
+    else:
+        v0 = v - (up_tiles / float(M))
+    dv = nrows / float(M)
+    v0 = max(0.0, min(1.0 - dv, v0))
+
+    c_start = int(np.floor((u0 + env.eps) * N)) % N
+    r_start = int(np.floor((v0 + env.eps) * M))
+    r_start = max(0, min(M - nrows, r_start))
+    rows = np.arange(r_start, r_start + nrows, dtype=int)
+    cols = (c_start + np.arange(ncols, dtype=int)) % N
+    mask = np.zeros((M, N), dtype=bool)
+    mask[np.ix_(rows, cols)] = True
+    return mask
+
+
+def _legacy_in_mask_for_uav(env, uav_index: int, width_horizon: int, width_v_north: int, width_v_south: int):
+    theta_u, phi_u = env._uav_heading_angles_rad(uav_index)
+    low = max(-np.pi / 2.0, float(phi_u + env.phi_S))
+    high = min(np.pi / 2.0, float(phi_u + env.phi_N))
+    phi_c = float(np.clip(phi_u, low, high))
+    u, v = env._angles_to_uv(theta_u, phi_c)
+    return _legacy_in_mask_from_uv(env, u, v, width_horizon, width_v_north, width_v_south)
+
+
+def _legacy_tile_split_reference(env, actions):
+    acts = np.asarray(actions, dtype=np.int64)
+    reward = np.zeros(env.n_uavs, dtype=np.float64)
+    next_prev_quality = env.prev_quality_log_obs.copy()
+    next_prev_stall = env.prev_stall_flag_obs.copy()
+    next_prev_fov_mean = env.previous_fov_bitrate_mean.copy()
+
+    delta_bitrate = 0.0
+    delta_spatial = 0.0
+    delta_temporal = 0.0
+    delta_stall = 0.0
+    delta_fov_ratio_sum = 0.0
+    delta_fov_ratio_cnt = 0
+    fov_tile_count = int(env.all_fov_tiles)
+
+    for uav_index in range(env.n_uavs):
+        qp_in = int(acts[uav_index, 0]) + env.qp_min
+        qp_out = int(acts[uav_index, 1]) + env.qp_min
+        width_horizon = int(acts[uav_index, 2])
+        width_v_north = int(acts[uav_index, 3])
+        width_v_south = int(acts[uav_index, 4])
+
+        diff = qp_in - qp_out
+        if diff > 0:
+            reward[uav_index] -= diff * env.qp_penalty
+
+        in_mask = _legacy_in_mask_for_uav(env, uav_index, width_horizon, width_v_north, width_v_south)
+        n_tiles_in = int(in_mask.sum())
+        n_tiles_out = env.n_all_tiles - n_tiles_in
+
+        br_tile_in_bps = env._tile_br_table[qp_in - env.qp_min]
+        br_tile_out_bps = env._tile_br_table[qp_out - env.qp_min]
+        total_required_bitrate = br_tile_in_bps * n_tiles_in + br_tile_out_bps * n_tiles_out
+
+        if env.total_transmission_rate[uav_index] < total_required_bitrate:
+            reward[uav_index] -= env.stall_penalty
+            delta_stall += float(env.stall_penalty)
+            next_prev_stall[uav_index] = 1.0
+            next_prev_quality[uav_index] = 0.0
+            next_prev_fov_mean[uav_index] = 0.0
+            continue
+
+        fov_mask = _legacy_generate_fov_matrix(env, uav_index)
+        den = float(max(int(fov_mask.sum()), 1))
+        n_fov_in = int(in_mask[fov_mask].sum())
+        p = n_fov_in / den
+        current_bitrate_mean = (
+            n_fov_in * br_tile_in_bps + (fov_tile_count - n_fov_in) * br_tile_out_bps
+        ) / den
+
+        delta_fov_ratio_sum += p
+        delta_fov_ratio_cnt += 1
+
+        util = float(np.log(current_bitrate_mean / env.reference_bitrate))
+        reward[uav_index] += util * env.weight_utility_reward
+        delta_bitrate += util * env.weight_utility_reward
+
+        prev_q = float(env.prev_quality_log_obs[uav_index])
+        prev_stalled = bool(env.prev_stall_flag_obs[uav_index] > 0.5)
+        if (not prev_stalled) and (env.weight_temporal_jitter > 0.0):
+            temp_pen = abs(util - prev_q) * env.weight_temporal_jitter
+            reward[uav_index] -= temp_pen
+            delta_temporal += temp_pen
+
+        next_prev_quality[uav_index] = util
+        next_prev_stall[uav_index] = 0.0
+        next_prev_fov_mean[uav_index] = current_bitrate_mean
+
+        a = float(env._log_tile_over_ref[qp_in - env.qp_min])
+        b = float(env._log_tile_over_ref[qp_out - env.qp_min])
+        mean_log = p * a + (1.0 - p) * b
+        var_log = max(0.0, float(p * (a * a) + (1.0 - p) * (b * b) - mean_log * mean_log))
+        spc_pen = var_log * env.weight_spatial_jitter_penalty
+        reward[uav_index] -= spc_pen
+        delta_spatial += spc_pen
+
+    qoe = (
+        (env.stats_bitrate_reward + delta_bitrate)
+        - (env.stats_spatial_jitter_penalty + delta_spatial)
+        - (env.stats_temporal_jitter_penalty + delta_temporal)
+        - (env.stats_stall_penalty + delta_stall)
+    ) / env.episode_limit / env.n_uavs
+
+    fov_in_ratio_success = (
+        (env.stats_fov_in_ratio_sum + delta_fov_ratio_sum)
+        / float(max(env.stats_fov_in_ratio_cnt + delta_fov_ratio_cnt, 1))
+    )
+
+    return {
+        "reward": reward,
+        "prev_quality_log_obs": next_prev_quality,
+        "prev_stall_flag_obs": next_prev_stall,
+        "previous_fov_bitrate_mean": next_prev_fov_mean,
+        "bitrate_reward": (env.stats_bitrate_reward + delta_bitrate) / env.episode_limit / env.n_uavs,
+        "spatial_jitter_penalty": (env.stats_spatial_jitter_penalty + delta_spatial) / env.episode_limit / env.n_uavs,
+        "temporal_jitter_penalty": (env.stats_temporal_jitter_penalty + delta_temporal) / env.episode_limit / env.n_uavs,
+        "stall_penalty": (env.stats_stall_penalty + delta_stall) / env.episode_limit / env.n_uavs,
+        "QoE": qoe,
+        "fov_in_ratio_success": fov_in_ratio_success,
+    }
 
 
 def test_link_snr_is_bandwidth_invariant_under_psd():
@@ -255,6 +456,91 @@ def test_stage_rewards_match_final_qoe(env_cls, tile_split_mode, qp_actions):
     assert np.allclose(rewards[env.link_agent_ids, 0], rewards[env.qp_agent_ids, 0])
     assert np.isclose(rewards[env.alloc_agent_idx, 0], np.mean(rewards[env.qp_agent_ids, 0]))
     assert np.allclose(info["individual_reward"], rewards[:, 0])
+
+
+def test_rect_specs_match_legacy_masks_and_overlap_counts():
+    env = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="residual_continuous", num_agents=4)
+    )
+    env.reset_link(seed=23)
+
+    qp_action_seq = [
+        np.array([[2, 8, 0, 0, 0], [5, 3, 1, 2, 0], [4, 9, 7, 9, 1], [1, 6, 18, 4, 5]], dtype=np.int64),
+        np.array([[6, 2, 3, 1, 2], [8, 4, 6, 4, 4], [2, 7, 10, 0, 9], [4, 5, 17, 3, 2]], dtype=np.int64),
+    ]
+    link_actions = [[0] for _ in range(env.n_uavs)]
+    alloc_action = np.linspace(0.2, 0.8, env.n_uavs, dtype=np.float32)
+
+    for qp_actions in qp_action_seq:
+        env.step_link(link_actions)
+        env.step_allocator(alloc_action)
+
+        for uav_index in range(env.n_uavs):
+            env._update_in_center_from_heading(uav_index)
+            in_rect = env._current_in_rect(
+                qp_actions[uav_index, 2],
+                qp_actions[uav_index, 3],
+                qp_actions[uav_index, 4],
+            )
+            fov_rect = env._fov_rect_for_uav(uav_index)
+
+            legacy_in = _legacy_in_mask_for_uav(
+                env,
+                uav_index,
+                qp_actions[uav_index, 2],
+                qp_actions[uav_index, 3],
+                qp_actions[uav_index, 4],
+            )
+            legacy_fov = _legacy_generate_fov_matrix(env, uav_index)
+
+            assert np.array_equal(env._rect_mask_from_spec(*in_rect), legacy_in)
+            assert np.array_equal(env._rect_mask_from_spec(*fov_rect), legacy_fov)
+            assert env._count_rect_overlap(in_rect, fov_rect) == int(legacy_in[legacy_fov].sum())
+
+        env.step_qp(qp_actions)
+
+
+def test_tile_split_qoe_matches_legacy_reference_under_residual_continuous():
+    env = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="residual_continuous", num_agents=4)
+    )
+    env.reset_link(seed=41)
+
+    action_schedule = [
+        {
+            "link": [[0], [1], [0], [2]],
+            "alloc": np.array([0.15, 0.65, 0.35, 0.85], dtype=np.float32),
+            "qp": np.array([[2, 8, 0, 0, 0], [6, 3, 2, 2, 1], [4, 10, 9, 0, 9], [1, 6, 18, 4, 4]], dtype=np.int64),
+        },
+        {
+            "link": [[1], [0], [2], [0]],
+            "alloc": np.array([0.55, 0.25, 0.75, 0.45], dtype=np.float32),
+            "qp": np.array([[7, 4, 3, 1, 2], [3, 8, 6, 4, 0], [5, 5, 12, 8, 1], [9, 2, 17, 3, 2]], dtype=np.int64),
+        },
+        {
+            "link": [[0], [2], [1], [0]],
+            "alloc": np.array([0.30, 0.50, 0.20, 0.90], dtype=np.float32),
+            "qp": np.array([[1, 9, 5, 0, 3], [8, 4, 10, 2, 2], [6, 6, 15, 1, 7], [2, 7, 18, 9, 9]], dtype=np.int64),
+        },
+    ]
+
+    for step_actions in action_schedule:
+        env.step_link(step_actions["link"])
+        env.step_allocator(step_actions["alloc"])
+
+        expected = _legacy_tile_split_reference(env, step_actions["qp"])
+        _, rewards, _, info = env.step_qp(step_actions["qp"])
+
+        assert np.allclose(rewards[env.qp_agent_ids, 0], expected["reward"])
+        assert np.allclose(env.prev_quality_log_obs, expected["prev_quality_log_obs"])
+        assert np.allclose(env.prev_stall_flag_obs, expected["prev_stall_flag_obs"])
+        assert np.allclose(env.previous_fov_bitrate_mean, expected["previous_fov_bitrate_mean"])
+        assert info["stats"]["bitrate_reward"] == pytest.approx(expected["bitrate_reward"])
+        assert info["stats"]["spatial_jitter_penalty"] == pytest.approx(expected["spatial_jitter_penalty"])
+        assert info["stats"]["temporal_jitter_penalty"] == pytest.approx(expected["temporal_jitter_penalty"])
+        assert info["stats"]["stall_penalty"] == pytest.approx(expected["stall_penalty"])
+        assert info["stats"]["QoE"] == pytest.approx(expected["QoE"])
+        assert info["stats"]["fov_in_ratio_success"] == pytest.approx(expected["fov_in_ratio_success"])
 
 
 def test_alpha_fairness_allocator_stage_reports_alpha_stats():
@@ -484,3 +770,64 @@ def test_target_rate_lowest_discrete_bin_matches_continuous_zero():
     assert np.allclose(gap_disc, gap_cont)
     assert np.isclose(tau_req_sum_disc, tau_req_sum_cont)
     assert np.allclose(share_disc, share_cont)
+
+
+def test_dirichlet_allocator_normalizes_share_directly():
+    env = UAVStreamLinkHierEnv(
+        _make_args(
+            tile_split_mode="split",
+            time_allocation_mode="residual_continuous",
+            allocator_action_dist="dirichlet",
+        )
+    )
+    _ = env.reset_allocator()
+
+    env.step_allocator(np.array([0.2, 0.3, 0.5, 1.0], dtype=np.float32))
+
+    expected = np.array([0.1, 0.15, 0.25, 0.5], dtype=np.float64)
+    assert np.allclose(env.allocation_share_last, expected)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        np.zeros(4, dtype=np.float32),
+        np.array([0.2, np.nan, 0.3, 0.5], dtype=np.float32),
+        np.array([0.2, 0.3], dtype=np.float32),
+    ],
+)
+def test_dirichlet_allocator_falls_back_to_equal_share(action):
+    env = UAVStreamLinkHierEnv(
+        _make_args(
+            tile_split_mode="split",
+            time_allocation_mode="residual_continuous",
+            allocator_action_dist="dirichlet",
+        )
+    )
+    _ = env.reset_allocator()
+
+    env.step_allocator(action)
+
+    assert np.allclose(env.allocation_share_last, np.full(env.n_uavs, 1.0 / env.n_uavs))
+
+
+def test_gaussian_softmax_residual_share_path_is_unchanged():
+    env = UAVStreamLinkHierEnv(
+        _make_args(
+            tile_split_mode="split",
+            time_allocation_mode="residual_continuous",
+            allocator_action_dist="gaussian_softmax",
+            residual_mix=0.5,
+            allocator_softmax_temp=1.0,
+        )
+    )
+
+    action = np.array([0.0, 0.25, 0.75, 1.0], dtype=np.float32)
+    share = env._compute_residual_share(action)
+
+    logits = 2.0 * action.astype(np.float64) - 1.0
+    shifted = logits - np.max(logits)
+    tau_policy = np.exp(shifted) / np.sum(np.exp(shifted))
+    expected = 0.5 * np.full(env.n_uavs, 1.0 / env.n_uavs) + 0.5 * tau_policy
+
+    assert np.allclose(share, expected)

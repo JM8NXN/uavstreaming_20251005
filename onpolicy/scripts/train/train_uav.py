@@ -73,6 +73,14 @@ def _is_hier_link_mode(all_args):
     return all_args.link_selection_mode == "rl_top2"
 
 
+def _uses_hierarchical_allocator_env(all_args):
+    return _is_residual_allocator_mode(all_args) or _is_target_rate_allocator_mode(all_args)
+
+
+def _uses_hierarchical_runner(all_args):
+    return _is_hier_link_mode(all_args) or _uses_hierarchical_allocator_env(all_args)
+
+
 def _is_residual_allocator_mode(all_args):
     return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES[:2]
 
@@ -86,7 +94,7 @@ def _is_continuous_action_algorithm(all_args):
 
 
 def resolve_env_class(all_args):
-    if _is_hier_link_mode(all_args):
+    if _uses_hierarchical_runner(all_args):
         if all_args.tile_split_mode == "no_split":
             return UAVStreamLinkHierSingleQPEnv
         return UAVStreamLinkHierEnv
@@ -156,6 +164,7 @@ def main(args):
     is_lagppo_discrete = all_args.algorithm_name == "lagppo"
     is_lagppo_continuous = all_args.algorithm_name == "lagppo_continuous"
     is_hier_link_mode = _is_hier_link_mode(all_args)
+    uses_hier_runner = _uses_hierarchical_runner(all_args)
     is_residual_allocator_mode = _is_residual_allocator_mode(all_args)
     is_target_rate_allocator_mode = _is_target_rate_allocator_mode(all_args)
 
@@ -170,24 +179,34 @@ def main(args):
     is_seq_mode = _is_seq_mode(all_args)
     env_cls = resolve_env_class(all_args)
 
-    if (is_residual_allocator_mode or is_target_rate_allocator_mode) and not is_hier_link_mode:
-        raise ValueError(
-            f"--time_allocation_mode {all_args.time_allocation_mode} is supported only with "
-            "--link_selection_mode rl_top2."
-        )
+    if is_target_rate_allocator_mode and not uses_hier_runner:
+        raise ValueError(f"--time_allocation_mode {all_args.time_allocation_mode} requires the hierarchical UAV env.")
+
+    if all_args.allocator_action_dist == "dirichlet":
+        if not (
+            uses_hier_runner
+            and all_args.time_allocation_mode == "residual_continuous"
+        ):
+            raise ValueError(
+                "--allocator_action_dist dirichlet is supported only with "
+                "--time_allocation_mode residual_continuous in the hierarchical UAV env."
+            )
 
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
         raise ValueError("--use_mappo_for_link_selection is supported only with --link_selection_mode rl_top2.")
 
-    if is_hier_link_mode:
+    if uses_hier_runner:
         if int(all_args.link_candidate_count) < 1:
-            raise ValueError("--link_candidate_count must be >= 1 when --link_selection_mode rl_top2 is enabled.")
+            raise ValueError("--link_candidate_count must be >= 1 when hierarchical UAV link candidates are enabled.")
         if all_args.algorithm_name != "rmappo":
-            raise ValueError("--link_selection_mode rl_top2 currently supports only --algorithm_name rmappo.")
+            raise ValueError("Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo.")
         if _is_continuous_action_algorithm(all_args) or is_sac or is_value_based:
-            raise ValueError("--link_selection_mode rl_top2 currently supports only discrete rmappo.")
+            raise ValueError("Hierarchical UAV link/allocator training currently supports only discrete rmappo.")
         all_args.use_centralized_V = False
-        link_stage_name = "MAPPO" if all_args.use_mappo_for_link_selection else "IPPO"
+        if is_hier_link_mode:
+            link_stage_name = "MAPPO" if all_args.use_mappo_for_link_selection else "IPPO"
+        else:
+            link_stage_name = "greedy"
         print(f"[hier_link] link stage: {link_stage_name}, allocator/QP: independent critic.")
 
     if all_args.algorithm_name == "rmappo":
@@ -404,7 +423,7 @@ def main(args):
             from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner as Runner
         else:
             from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
-    elif is_hier_link_mode:
+    elif uses_hier_runner:
         from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq as Runner
     elif is_seq_mode:
         from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner

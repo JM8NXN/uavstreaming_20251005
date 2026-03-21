@@ -1,6 +1,7 @@
 import time
 import numpy as np
 import torch
+import wandb
 from argparse import Namespace
 
 from onpolicy.runner.separated.base_runner import Runner
@@ -17,6 +18,7 @@ class UAVRunnerHierSeq(Runner):
     def __init__(self, config):
         all_args = config["all_args"]
         self.n_uavs = int(all_args.num_agents)
+        self.use_link_stage = getattr(all_args, "link_selection_mode", "greedy_best") == "rl_top2"
         self.use_allocator_stage = all_args.time_allocation_mode in (
             "alpha_fairness",
             "residual_discrete",
@@ -25,14 +27,14 @@ class UAVRunnerHierSeq(Runner):
             "target_rate_continuous",
         )
         self._use_link_mappo = bool(getattr(all_args, "use_mappo_for_link_selection", False))
-        self.link_agent_ids = list(range(self.n_uavs))
-        self.alloc_agent_id = self.n_uavs if self.use_allocator_stage else None
-        self.qp_agent_offset = self.n_uavs + (1 if self.use_allocator_stage else 0)
+        self.link_agent_ids = list(range(self.n_uavs)) if self.use_link_stage else []
+        self.alloc_agent_id = (len(self.link_agent_ids) if self.use_allocator_stage else None)
+        self.qp_agent_offset = len(self.link_agent_ids) + (1 if self.use_allocator_stage else 0)
         self.qp_agent_ids = list(range(self.qp_agent_offset, self.qp_agent_offset + self.n_uavs))
 
         super(UAVRunnerHierSeq, self).__init__(config)
 
-        expected_agents = self.n_uavs * 2 + (1 if self.use_allocator_stage else 0)
+        expected_agents = len(self.link_agent_ids) + self.n_uavs + (1 if self.use_allocator_stage else 0)
         if self.num_agents != expected_agents:
             raise ValueError(f"Expected {expected_agents} agents in hierarchical env, got {self.num_agents}.")
 
@@ -60,8 +62,52 @@ class UAVRunnerHierSeq(Runner):
             if len(agent_ids) > 1:
                 self._merged_group_buffers[tuple(agent_ids)] = self._make_merged_buffer(agent_ids)
 
+    def _stage_groups(self):
+        groups = []
+        if self.use_link_stage:
+            groups.append(("link", list(self.link_agent_ids)))
+        if self.use_allocator_stage:
+            groups.append(("allocator", [self.alloc_agent_id]))
+        groups.append(("qp", list(self.qp_agent_ids)))
+        return groups
+
+    @staticmethod
+    def _coerce_metric_value(value):
+        if isinstance(value, torch.Tensor):
+            return float(value.detach().cpu().item())
+        if isinstance(value, np.ndarray):
+            if value.size != 1:
+                raise ValueError(f"Expected scalar metric, got array with shape {value.shape}.")
+            return float(value.reshape(-1)[0])
+        return float(value)
+
+    def _mean_metric_dicts(self, metric_dicts):
+        if not metric_dicts:
+            return {}
+
+        aggregated = {}
+        for key in metric_dicts[0].keys():
+            aggregated[key] = float(
+                np.mean([self._coerce_metric_value(metric_dict[key]) for metric_dict in metric_dicts])
+            )
+        return aggregated
+
+    def _summarize_stage_train_infos(self, train_infos):
+        stage_train_infos = {}
+        for stage_name, agent_ids in self._stage_groups():
+            metric_dicts = [train_infos[agent_id] for agent_id in agent_ids if train_infos[agent_id] is not None]
+            if not metric_dicts:
+                continue
+
+            if self._group_uses_shared_policy(agent_ids):
+                stage_train_infos[stage_name] = self._mean_metric_dicts([metric_dicts[0]])
+            else:
+                stage_train_infos[stage_name] = self._mean_metric_dicts(metric_dicts)
+
+        return stage_train_infos
+
     def _use_centralized_v_for_agent(self, agent_id):
-        return self._use_link_mappo and agent_id in self.link_agent_ids
+        return self.use_link_stage and self._use_link_mappo and agent_id in self.link_agent_ids
 
     @staticmethod
     def _space_signature(space):
@@ -109,7 +155,8 @@ class UAVRunnerHierSeq(Runner):
     def _build_policy_groups(self):
         groups = []
         if self._share_group_policies:
-            groups.append(list(self.link_agent_ids))
+            if self.link_agent_ids:
+                groups.append(list(self.link_agent_ids))
             if self.use_allocator_stage:
                 groups.append([self.alloc_agent_id])
             groups.append(list(self.qp_agent_ids))
@@ -251,13 +298,22 @@ class UAVRunnerHierSeq(Runner):
         return train_infos
 
     def warmup(self):
-        link_obs = np.asarray(self.envs.reset_link(), dtype=np.float32)
-        share_obs = self._build_group_share_obs(link_obs, self.link_agent_ids)
-        for local_idx, agent_id in enumerate(self.link_agent_ids):
-            obs_agent = np.asarray(link_obs[:, local_idx], dtype=np.float32)
-            self.buffer[agent_id].obs[0] = obs_agent.copy()
-            self.buffer[agent_id].share_obs[0] = share_obs[agent_id]
-        return link_obs
+        if self.use_link_stage:
+            link_obs = np.asarray(self.envs.reset_link(), dtype=np.float32)
+            share_obs = self._build_group_share_obs(link_obs, self.link_agent_ids)
+            for local_idx, agent_id in enumerate(self.link_agent_ids):
+                obs_agent = np.asarray(link_obs[:, local_idx], dtype=np.float32)
+                self.buffer[agent_id].obs[0] = obs_agent.copy()
+                self.buffer[agent_id].share_obs[0] = share_obs[agent_id]
+            return link_obs
+
+        if self.use_allocator_stage:
+            alloc_obs = np.asarray(self.envs.reset_allocator(), dtype=np.float32)
+            self.buffer[self.alloc_agent_id].obs[0] = alloc_obs.copy()
+            self.buffer[self.alloc_agent_id].share_obs[0] = alloc_obs.copy()
+            return alloc_obs
+
+        raise RuntimeError("Hierarchical runner requires either link or allocator stage.")
 
     @torch.no_grad()
     def _collect_group(self, step, obs_batch, agent_ids):
@@ -471,7 +527,7 @@ class UAVRunnerHierSeq(Runner):
             }
         self._pending_qp = pending
 
-    def _log_episode_infos(self, infos, train_infos):
+    def _log_episode_infos(self, infos, stage_train_infos):
         env_infos = {}
         if infos is None:
             return env_infos
@@ -483,17 +539,23 @@ class UAVRunnerHierSeq(Runner):
                 if stats is not None:
                     ep_stats.append(stats)
 
-        for agent_id in range(self.num_agents):
-            idv_rews = []
+        for stage_name, agent_ids in self._stage_groups():
+            per_agent_episode_rewards = [
+                float(np.mean(self.buffer[agent_id].rewards) * self.episode_length) for agent_id in agent_ids
+            ]
+            stage_train_infos.setdefault(stage_name, {})
+            stage_train_infos[stage_name]["average_episode_rewards"] = float(np.mean(per_agent_episode_rewards))
+
+            stage_individual_rewards = []
             for info in infos:
                 ir = info.get("individual_reward", None)
-                if ir is not None and len(ir) > agent_id:
-                    idv_rews.append(float(ir[agent_id]))
-            if idv_rews:
-                train_infos[agent_id].update({"individual_rewards": float(np.mean(idv_rews))})
-            train_infos[agent_id].update({
-                "average_episode_rewards": float(np.mean(self.buffer[agent_id].rewards) * self.episode_length)
-            })
+                if ir is None:
+                    continue
+                stage_values = [float(ir[agent_id]) for agent_id in agent_ids if len(ir) > agent_id]
+                if stage_values:
+                    stage_individual_rewards.append(float(np.mean(stage_values)))
+            if stage_individual_rewards:
+                stage_train_infos[stage_name]["individual_rewards"] = float(np.mean(stage_individual_rewards))
 
         if ep_stats:
             mean_stats = {k: np.mean([d[k] for d in ep_stats]) for k in ep_stats[0]}
@@ -501,8 +563,18 @@ class UAVRunnerHierSeq(Runner):
                 env_infos[f"stats/{k}"] = [float(v)]
         return env_infos
 
+    def log_train(self, stage_train_infos, total_num_steps):
+        for stage_name, metrics in stage_train_infos.items():
+            for metric_name, value in metrics.items():
+                stage_key = f"{stage_name}/{metric_name}"
+                scalar = self._coerce_metric_value(value)
+                if self.use_wandb:
+                    wandb.log({stage_key: scalar}, step=total_num_steps)
+                else:
+                    self.writter.add_scalars(stage_key, {stage_key: scalar}, total_num_steps)
+
     def run(self):
-        link_obs = self.warmup()
+        stage_obs = self.warmup()
 
         start = time.time()
         episodes = int(self.num_env_steps) // self.episode_length // self.n_rollout_threads
@@ -516,35 +588,41 @@ class UAVRunnerHierSeq(Runner):
             self._pending_qp = None
 
             for step in range(self.episode_length):
-                link_data = self._collect_group(step, link_obs, self.link_agent_ids)
-                stage_obs = np.asarray(self.envs.step_link(link_data["actions_env"]), dtype=np.float32)
+                link_data = None
+                if self.use_link_stage:
+                    link_data = self._collect_group(step, stage_obs, self.link_agent_ids)
+                    alloc_obs = np.asarray(self.envs.step_link(link_data["actions_env"]), dtype=np.float32)
+                else:
+                    alloc_obs = stage_obs
 
                 if self.use_allocator_stage:
-                    self._insert_pending_allocator(stage_obs)
-                    alloc_data = self._collect_group(step, stage_obs, [self.alloc_agent_id])
+                    self._insert_pending_allocator(alloc_obs)
+                    alloc_data = self._collect_group(step, alloc_obs, [self.alloc_agent_id])
                     qp_obs = np.asarray(self.envs.step_allocator(alloc_data["actions_env"]), dtype=np.float32)
                 else:
                     alloc_data = None
-                    qp_obs = stage_obs
+                    qp_obs = alloc_obs
 
                 self._insert_pending_qp(qp_obs)
                 qp_data = self._collect_group(step, qp_obs, self.qp_agent_ids)
 
-                next_link_obs, rewards, dones, infos = self.envs.step_qp(qp_data["actions_env"])
-                next_link_obs = np.asarray(next_link_obs, dtype=np.float32)
+                next_stage_obs, rewards, dones, infos = self.envs.step_qp(qp_data["actions_env"])
+                next_stage_obs = np.asarray(next_stage_obs, dtype=np.float32)
                 rewards = np.asarray(rewards, dtype=np.float32)
                 dones = np.asarray(dones, dtype=bool)
 
-                self._insert_link_transitions(link_data, next_link_obs, rewards, dones)
+                if self.use_link_stage:
+                    self._insert_link_transitions(link_data, next_stage_obs, rewards, dones)
                 if self.use_allocator_stage:
                     self._record_pending_allocator(alloc_data, rewards, dones)
                 self._record_pending_qp(qp_data, rewards, dones)
-                link_obs = next_link_obs
+                stage_obs = next_stage_obs
 
             self._flush_pending_terminal()
 
             self.compute()
             train_infos = self.train()
+            stage_train_infos = self._summarize_stage_train_infos(train_infos)
             total_num_steps = (episode + 1) * self.episode_length * self.n_rollout_threads
 
             if episode % self.save_interval == 0 or episode == episodes - 1:
@@ -563,8 +641,8 @@ class UAVRunnerHierSeq(Runner):
                         int(total_num_steps / (end - start)),
                     )
                 )
-                env_infos = self._log_episode_infos(infos, train_infos)
-                self.log_train(train_infos, total_num_steps)
+                env_infos = self._log_episode_infos(infos, stage_train_infos)
+                self.log_train(stage_train_infos, total_num_steps)
                 self.log_env(env_infos, total_num_steps)
 
             if episode % self.eval_interval == 0 and self.use_eval:
@@ -632,10 +710,16 @@ class UAVRunnerHierSeq(Runner):
         idv_lists = [[] for _ in range(self.num_agents)]
 
         for batch_idx in range(self.all_args.eval_episodes // self.n_eval_rollout_threads):
-            link_obs = np.asarray(
-                self.eval_envs.reset_link(seeds=self._eval_episode_seeds(batch_idx)),
-                dtype=np.float32,
-            )
+            if self.use_link_stage:
+                stage_obs = np.asarray(
+                    self.eval_envs.reset_link(seeds=self._eval_episode_seeds(batch_idx)),
+                    dtype=np.float32,
+                )
+            else:
+                stage_obs = np.asarray(
+                    self.eval_envs.reset_allocator(seeds=self._eval_episode_seeds(batch_idx)),
+                    dtype=np.float32,
+                )
             eval_rnn_states = np.zeros(
                 (self.n_eval_rollout_threads, self.num_agents, self.recurrent_N, self.hidden_size),
                 dtype=np.float32,
@@ -643,24 +727,27 @@ class UAVRunnerHierSeq(Runner):
             eval_masks = np.ones((self.n_eval_rollout_threads, self.num_agents, 1), dtype=np.float32)
 
             for _step in range(self.episode_length):
-                link_actions, link_rnn = self._act_group(link_obs, self.link_agent_ids, eval_rnn_states, eval_masks)
-                for agent_id, value in link_rnn.items():
-                    eval_rnn_states[:, agent_id] = value
-                stage_obs = np.asarray(self.eval_envs.step_link(link_actions), dtype=np.float32)
+                if self.use_link_stage:
+                    link_actions, link_rnn = self._act_group(stage_obs, self.link_agent_ids, eval_rnn_states, eval_masks)
+                    for agent_id, value in link_rnn.items():
+                        eval_rnn_states[:, agent_id] = value
+                    alloc_obs = np.asarray(self.eval_envs.step_link(link_actions), dtype=np.float32)
+                else:
+                    alloc_obs = stage_obs
 
                 if self.use_allocator_stage:
-                    alloc_action, alloc_rnn = self._act_group(stage_obs, [self.alloc_agent_id], eval_rnn_states, eval_masks)
+                    alloc_action, alloc_rnn = self._act_group(alloc_obs, [self.alloc_agent_id], eval_rnn_states, eval_masks)
                     eval_rnn_states[:, self.alloc_agent_id] = alloc_rnn[self.alloc_agent_id]
                     qp_obs = np.asarray(self.eval_envs.step_allocator(alloc_action), dtype=np.float32)
                 else:
-                    qp_obs = stage_obs
+                    qp_obs = alloc_obs
 
                 qp_actions, qp_rnn = self._act_group(qp_obs, self.qp_agent_ids, eval_rnn_states, eval_masks)
                 for agent_id, value in qp_rnn.items():
                     eval_rnn_states[:, agent_id] = value
 
-                link_obs, rewards, dones, infos = self.eval_envs.step_qp(qp_actions)
-                link_obs = np.asarray(link_obs, dtype=np.float32)
+                stage_obs, rewards, dones, infos = self.eval_envs.step_qp(qp_actions)
+                stage_obs = np.asarray(stage_obs, dtype=np.float32)
                 rewards = np.asarray(rewards, dtype=np.float32)
                 dones = np.asarray(dones, dtype=bool)
                 eval_episode_rewards.append(rewards)
