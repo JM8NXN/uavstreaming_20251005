@@ -453,8 +453,6 @@ def get_config():
         help="the weight of spacial jitter penalty.")
     parser.add_argument("--stall_penalty", type=float, default=10.0,
         help="the video stall penalty.")
-    parser.add_argument("--qp_penalty", type=float, default=1.0,
-        help="if qp_in is lower than qp_out, penalty imposed.")
     parser.add_argument("--area_side", type=float, default=1000.0,
         help="the side length of the SAR region.")
     parser.add_argument("--uav_speed_mps", type=float, default=5.0,
@@ -471,10 +469,8 @@ def get_config():
             "maxmin",
             "alpha_fixed",
             "alpha_fairness",
-            "residual_discrete",
             "residual_continuous",
-            "target_rate_discrete",
-            "target_rate_continuous",
+            "dirichlet",
         ],
         help="Time allocation policy mode for UAV env.")
     parser.add_argument("--fixed_alpha", type=_parse_fixed_alpha, default=1.0,
@@ -498,17 +494,10 @@ def get_config():
         help="Number of discrete bins for allocator alpha action.")
     parser.add_argument("--alpha_max", type=float, default=10.0,
         help="Upper bound of alpha-fairness parameter selected by the allocator agent.")
-    parser.add_argument("--residual_bins", type=int, default=7,
-        help="Number of discrete bins per UAV for the residual allocator.")
     parser.add_argument("--residual_mix", type=float, default=0.35,
         help="Mixture weight between equal share and the residual allocator policy share.")
     parser.add_argument("--allocator_softmax_temp", type=float, default=1.0,
         help="Softmax temperature used when converting residual allocator logits into shares.")
-    parser.add_argument("--allocator_action_dist", type=str, default="gaussian_softmax",
-        choices=["gaussian_softmax", "dirichlet"],
-        help="Action distribution used by the residual_continuous allocator.")
-    parser.add_argument("--target_rate_bins", type=int, default=5,
-        help="Number of discrete bins per UAV for the target-rate allocator.")
     
     
     return parser

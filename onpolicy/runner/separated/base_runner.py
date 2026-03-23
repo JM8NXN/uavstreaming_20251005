@@ -132,10 +132,8 @@ class Runner(object):
     def _is_allocator_agent(self, agent_id):
         allocator_modes = {
             "alpha_fairness",
-            "residual_discrete",
             "residual_continuous",
-            "target_rate_discrete",
-            "target_rate_continuous",
+            "dirichlet",
         }
         time_mode = getattr(self.all_args, "time_allocation_mode", None)
         if time_mode not in allocator_modes:

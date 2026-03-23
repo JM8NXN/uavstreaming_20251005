@@ -38,7 +38,6 @@ def _make_args(
     tmp_path,
     use_mappo_for_link_selection=False,
     time_allocation_mode="alpha_fairness",
-    allocator_action_dist="gaussian_softmax",
     link_selection_mode="rl_topk",
 ):
     return Namespace(
@@ -148,15 +147,11 @@ def _make_args(
         alpha_min=1.0,
         alpha_bins=5,
         alpha_max=10.0,
-        residual_bins=7,
         residual_mix=0.35,
         allocator_softmax_temp=1.0,
-        allocator_action_dist=allocator_action_dist,
-        target_rate_bins=5,
         weight_temp_jit=0.4,
         weight_space_jit=1.0,
         stall_penalty=15.0,
-        qp_penalty=0.1,
         area_side=1000.0,
         uav_speed_mps=5.0,
         theta_H_deg=100.0,
@@ -173,14 +168,12 @@ def _make_runner(
     tmp_path,
     use_mappo_for_link_selection=False,
     time_allocation_mode="alpha_fairness",
-    allocator_action_dist="gaussian_softmax",
     link_selection_mode="rl_topk",
 ):
     args = _make_args(
         tmp_path,
         use_mappo_for_link_selection=use_mappo_for_link_selection,
         time_allocation_mode=time_allocation_mode,
-        allocator_action_dist=allocator_action_dist,
         link_selection_mode=link_selection_mode,
     )
     envs = DummyVecEnv([lambda: UAVStreamLinkHierEnv(args)])
@@ -258,8 +251,7 @@ def test_one_step_hier_runner_smoke(tmp_path, use_link_mappo):
 def test_dirichlet_allocator_uses_specialized_policy_head(tmp_path):
     runner, envs = _make_runner(
         tmp_path,
-        time_allocation_mode="residual_continuous",
-        allocator_action_dist="dirichlet",
+        time_allocation_mode="dirichlet",
     )
     try:
         alloc_head = runner.policy[runner.alloc_agent_id].actor.act
@@ -275,8 +267,7 @@ def test_dirichlet_allocator_uses_specialized_policy_head(tmp_path):
 def test_one_step_hier_runner_smoke_with_dirichlet_allocator(tmp_path):
     runner, envs = _make_runner(
         tmp_path,
-        time_allocation_mode="residual_continuous",
-        allocator_action_dist="dirichlet",
+        time_allocation_mode="dirichlet",
     )
     try:
         link_obs = runner.warmup()
@@ -312,8 +303,7 @@ def test_one_step_hier_runner_smoke_with_dirichlet_allocator(tmp_path):
 def test_greedy_link_residual_dirichlet_uses_allocator_and_qp_only(tmp_path):
     runner, envs = _make_runner(
         tmp_path,
-        time_allocation_mode="residual_continuous",
-        allocator_action_dist="dirichlet",
+        time_allocation_mode="dirichlet",
         link_selection_mode="greedy_best",
     )
     try:
@@ -335,8 +325,7 @@ def test_greedy_link_residual_dirichlet_uses_allocator_and_qp_only(tmp_path):
 def test_one_step_greedy_link_dirichlet_allocator_runner_smoke(tmp_path):
     runner, envs = _make_runner(
         tmp_path,
-        time_allocation_mode="residual_continuous",
-        allocator_action_dist="dirichlet",
+        time_allocation_mode="dirichlet",
         link_selection_mode="greedy_best",
     )
     try:

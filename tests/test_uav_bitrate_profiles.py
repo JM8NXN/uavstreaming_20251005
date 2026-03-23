@@ -49,7 +49,6 @@ def _make_env_args(bitrate_profile="scene3"):
         weight_temp_jit=0.4,
         weight_space_jit=1.0,
         stall_penalty=15.0,
-        qp_penalty=0.1,
         uav_speed_mps=5.0,
         theta_H_deg=100.0,
         phi_S_deg=70.0,
@@ -57,10 +56,8 @@ def _make_env_args(bitrate_profile="scene3"):
         alpha_min=1.0,
         alpha_bins=5,
         alpha_max=10.0,
-        residual_bins=7,
         residual_mix=0.35,
         allocator_softmax_temp=1.0,
-        target_rate_bins=5,
         seed=1,
         eval_episodes=2,
         safety_param=0.75,
@@ -93,6 +90,34 @@ def test_uav_tx_psd_parser_replaces_legacy_power_arg():
 
     with pytest.raises(SystemExit):
         parser.parse_args(["--movement_mode", "ts", "--uav_tx_power_mw", "100.0"])
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["residual_discrete", "target_rate_discrete", "target_rate_continuous"],
+)
+def test_removed_time_allocation_modes_are_rejected_by_parser(mode):
+    parser = get_config()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--time_allocation_mode", mode])
+
+
+def test_dirichlet_time_allocation_mode_is_accepted_by_parser():
+    parser = get_config()
+    args = parser.parse_args(["--movement_mode", "ts", "--time_allocation_mode", "dirichlet"])
+    assert args.time_allocation_mode == "dirichlet"
+
+
+def test_allocator_action_dist_argument_is_removed():
+    parser = get_config()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--movement_mode", "ts", "--allocator_action_dist", "dirichlet"])
+
+
+def test_qp_penalty_argument_is_removed():
+    parser = get_config()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--movement_mode", "ts", "--qp_penalty", "0.1"])
 
 
 def test_invalid_bitrate_profile_is_rejected_at_runtime():

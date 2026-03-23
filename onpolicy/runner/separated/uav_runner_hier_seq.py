@@ -23,10 +23,8 @@ class UAVRunnerHierSeq(Runner):
         self.use_link_stage = getattr(all_args, "link_selection_mode", "greedy_best") in _HIER_LINK_SELECTION_MODES
         self.use_allocator_stage = all_args.time_allocation_mode in (
             "alpha_fairness",
-            "residual_discrete",
             "residual_continuous",
-            "target_rate_discrete",
-            "target_rate_continuous",
+            "dirichlet",
         )
         self._use_link_mappo = bool(getattr(all_args, "use_mappo_for_link_selection", False))
         self.link_agent_ids = list(range(self.n_uavs)) if self.use_link_stage else []

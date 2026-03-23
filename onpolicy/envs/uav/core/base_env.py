@@ -52,7 +52,6 @@ class UAVStreamCoreEnv(gym.Env):
                 "weight_temp_jit",
                 "weight_space_jit",
                 "stall_penalty",
-                "qp_penalty",
                 "uav_speed_mps",
                 "theta_H_deg",
                 "phi_S_deg",
@@ -290,7 +289,6 @@ class UAVStreamCoreEnv(gym.Env):
         self.weight_temporal_jitter = args.weight_temp_jit
         self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.stall_penalty = args.stall_penalty
-        self.qp_penalty = args.qp_penalty
 
         self.reward = np.zeros(self.n_uavs, dtype=np.float64)
 
@@ -459,7 +457,6 @@ class UAVStreamCoreEnv(gym.Env):
         self.stats_n_sent_in_tiles  = 0
         self.stats_n_sent_out_tiles = 0        
         self.stats_bitrate_reward = 0
-        self.stats_inout_penalty = 0
         self.stats_temporal_jitter_penalty = 0
         self.stats_spatial_jitter_penalty = 0
         self.stats_stall_penalty = 0
@@ -605,13 +602,6 @@ class UAVStreamCoreEnv(gym.Env):
             self.stats_horizon_action += int(np.sum(self.width_horizon))
             self.stats_vertical_north_action += int(np.sum(self.width_vertical_north))
             self.stats_vertical_south_action += int(np.sum(self.width_vertical_south))
-
-            diff = self.qp_in - self.qp_out
-            positive_diff = diff > 0
-            if np.any(positive_diff):
-                penalties = diff[positive_diff] * float(self.qp_penalty)
-                self.reward[positive_diff] -= penalties
-                self.stats_inout_penalty += float(np.sum(penalties))
 
             self.stats_in_out_same += int(np.sum(self.qp_in == self.qp_out))
             fov_tile_count = int(self.all_fov_tiles)
@@ -1756,7 +1746,6 @@ class UAVStreamCoreEnv(gym.Env):
             "qp_in": normalize(self.stats_in_qp),
             "qp_out": normalize(self.stats_out_qp),
             "in_out_same": normalize(self.stats_in_out_same),
-            "in_out_penalty": normalize(self.stats_inout_penalty),
             "fov_in_ratio_success": fov_in_ratio_success,
             "width_horizon": normalize(self.stats_horizon_action),
             "width_north": normalize(self.stats_vertical_north_action),

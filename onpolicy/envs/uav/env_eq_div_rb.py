@@ -176,7 +176,6 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
         self.weight_temporal_jitter = args.weight_temp_jit
         self.weight_spatial_jitter_penalty = args.weight_space_jit
         self.stall_penalty = args.stall_penalty
-        self.qp_penalty = args.qp_penalty
 
         self.reward = np.zeros(self.n_uavs, dtype=np.float64)
 
@@ -281,7 +280,6 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
         self.stats_n_sent_in_tiles  = 0
         self.stats_n_sent_out_tiles = 0        
         self.stats_bitrate_reward = 0
-        self.stats_inout_penalty = 0
         self.stats_temporal_jitter_penalty = 0
         self.stats_spatial_jitter_penalty = 0
         self.stats_stall_penalty = 0
@@ -387,11 +385,6 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
             self.stats_horizon_action   += self.width_horizon[uav_index]
             self.stats_vertical_north_action += self.width_vertical_north[uav_index]
             self.stats_vertical_south_action += self.width_vertical_south[uav_index]
-
-            diff = self.qp_in[uav_index] - self.qp_out[uav_index]
-            if diff > 0:
-                self.stats_inout_penalty += diff * self.qp_penalty
-                self.reward[uav_index] -= diff * self.qp_penalty
 
             if self.qp_in[uav_index] == self.qp_out[uav_index]:
                 self.stats_in_out_same += 1
@@ -1482,7 +1475,6 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
             "qp_in"                : normalize(self.stats_in_qp),
             "qp_out"               : normalize(self.stats_out_qp),
             "in_out_same"               : normalize(self.stats_in_out_same),
-            "in_out_penalty"            : normalize(self.stats_inout_penalty),
             "fov_in_ratio_success"      : fov_in_ratio_success,
             "width_horizon"             : normalize(self.stats_horizon_action),
             "width_north"               : normalize(self.stats_vertical_north_action),

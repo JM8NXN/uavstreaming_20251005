@@ -23,7 +23,7 @@
 \maketitle
 
 \begin{abstract}
-This paper investigates infrastructure-less immersive $360^\circ$ first-person-view video streaming for multi-UAV missions in beyond-coverage, infrastructure-impaired, or closed-network environments, where terrestrial base stations are unavailable or undesirable and air-to-ground links suffer from severe and temporally correlated non-line-of-sight degradation. Representative examples include disaster response, remote inspection, public-safety operations, and other mission-critical UAV deployments. We consider a multi-UAV orthogonal-access system in which each UAV delivers a tiled $360^\circ$ video stream to its associated ground pilot either directly or through two-hop UAV relaying. To maximize pilots' quality of experience (QoE) under delayed and imperfect channel state information, we develop a hierarchical three-stage controller consisting of 1) a relay-selection stage that chooses between direct transmission and a top-$K$ shortlist of relay candidates, 2) a resource-allocation stage that determines per-stream bandwidth-time shares by continuously adjusting a reference equal allocation, and 3) a viewport-aware tile-quality stage that performs region-based bi-level QP control. The controller is trained using recurrent multi-agent proximal policy optimization and uses content-dependent bitrate lookup tables extracted from real $360^\circ$ videos. We formulate a QoE-driven stochastic optimization problem that explicitly captures viewport utility, temporal jitter, spatial jitter, and stall penalties. Simulations with SAR-inspired mobility patterns and real $360^\circ$ video content show that the proposed hierarchical controller consistently improves QoE and reduces stalls compared with deterministic scheduling and non-relay baselines.
+This paper investigates infrastructure-less immersive $360^\circ$ first-person-view video streaming for multi-UAV missions in beyond-coverage, infrastructure-impaired, or closed-network environments, where terrestrial base stations are unavailable or undesirable and air-to-ground links suffer from severe and temporally correlated non-line-of-sight degradation. Representative examples include disaster response, remote inspection, public-safety operations, and other mission-critical UAV deployments. We consider a multi-UAV orthogonal-access system in which each UAV delivers a tiled $360^\circ$ video stream to its associated ground pilot either directly or through two-hop UAV relaying. To maximize pilots' quality of experience (QoE) under delayed and imperfect channel state information, we develop a hierarchical three-stage controller consisting of 1) a relay-selection stage that chooses between direct transmission and a top-$K$ shortlist of relay candidates, 2) a resource-allocation stage that determines simplex-constrained per-stream bandwidth-time shares via a Dirichlet policy, and 3) a viewport-aware tile-quality stage that performs region-based bi-level QP control. The controller is trained using recurrent multi-agent proximal policy optimization and uses content-dependent bitrate lookup tables extracted from real $360^\circ$ videos. We formulate a QoE-driven stochastic optimization problem that explicitly captures viewport utility, temporal jitter, spatial jitter, and stall penalties. Simulations with SAR-inspired mobility patterns and real $360^\circ$ video content show that the proposed hierarchical controller consistently improves QoE and reduces stalls compared with deterministic scheduling and non-relay baselines.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -210,10 +210,10 @@ where $\psi_i^\mathrm{H}[t]\in(-180^\circ,180^\circ]$ is the UAV heading azimuth
 The elevation angle is modeled as
 \begin{align}
 \varphi_i^\mathrm{P}[t] =\ & \varphi_i^\mathrm{H}[t], \quad \text{with probability } p_\mathrm{v},\\
-\varphi_i^\mathrm{P}[t] \sim\ & \mathrm{Normal}\!\left(\varphi_i^\mathrm{H}[t]+\frac{\varphi_\sigma^\mathrm{U}+\varphi_\sigma^\mathrm{D}}{2},\sigma_\varphi\right), \nonumber\\
+\varphi_i^\mathrm{P}[t] \sim\ & \mathrm{Normal}\!\left(\varphi_i^\mathrm{H}[t]-\Delta_\varphi,\sigma_\varphi\right), \nonumber\\
 & \text{with probability } 1-p_\mathrm{v},
 \end{align}
-where $\varphi_i^\mathrm{H}[t]\in[-90^\circ,90^\circ]$ is the UAV heading elevation and $\varphi_\sigma^\mathrm{U}$ and $\varphi_\sigma^\mathrm{D}$ control the upward and downward spreads. Sampled angles are wrapped or truncated to valid ranges. We assume that only the statistical viewing model is known at decision time.
+where $\varphi_i^\mathrm{H}[t]\in[-90^\circ,90^\circ]$ is the UAV heading elevation and $\Delta_\varphi>0$ denotes the downward viewing bias. In our implementation, this offset corresponds to $-(\varphi_\sigma^\mathrm{U}+\varphi_\sigma^\mathrm{D})/2$. Sampled angles are wrapped or truncated to valid ranges. We assume that only the statistical viewing model is known at decision time.
 
 \subsection{Video Encoding}
 Each UAV captures a tiled $360^\circ$ video with $M\times N$ tiles \cite{Hosseini2016DivideConquer}. Let $\mathcal{M}=\{1,\ldots,M\}$ and $\mathcal{N}=\{1,\ldots,N\}$ denote the tile indices. The pilot's field of view (FoV) is modeled as a fixed $M'\times N'$ rectangular window, and $\mathcal{F}_i[t]\subseteq\mathcal{M}\times\mathcal{N}$ denotes the FoV tile set for pilot $i$ at slot $t$.
@@ -300,23 +300,23 @@ The expectation is taken over the stochastic channel evolution and the pilot's u
     \label{fig:algorithm}
 \end{figure}
 
-We solve \eqref{prob:P1} using a three-stage hierarchical controller: 1) per-UAV link selection over a top-$K$ relay shortlist, 2) learning-based resource allocation, and 3) region-based tile-quality adaptation. All stages are trained jointly using recurrent PPO-style policies under partial observability.
+We approximately solve \eqref{prob:P1} using a three-stage hierarchical controller: 1) per-UAV link selection over a top-$K$ relay shortlist, 2) learning-based resource allocation, and 3) region-based tile-quality adaptation. Because direct per-tile QP optimization is intractable, the proposed controller adopts a structured approximation in which the tile-level QP field is induced by a region-based bi-level action. All stages are trained jointly using recurrent PPO-style policies under partial observability.
 
-To describe the partial observations compactly, we introduce three reusable feature groups: geometry features $\mathbf{g}$, delayed-CSI reliability features $\mathbf{c}$, and previous-slot streaming feedback $\mathbf{h}$. The link-selection observation uses geometry and delayed-CSI reliability features, whereas the resource-allocation and QP observations additionally incorporate previous-slot feedback; the QP stage also receives post-allocation service-rate information. For stream $i$, the direct-link and relay-link geometry blocks are defined as
+To describe the partial observations compactly, we introduce three reusable feature groups: geometry features $\mathbf{g}$, delayed-throughput features $\mathbf{c}$, and previous-slot streaming feedback $\mathbf{h}$. The link-selection observation uses geometry together with delayed throughput estimates for the direct and relay options, whereas the resource-allocation and QP observations additionally incorporate previous-slot feedback; the QP stage also receives post-allocation service-rate information. For stream $i$, the direct-link and relay-link geometry blocks are defined as
 \begin{align}
 \mathbf{g}_i^\mathrm{dir}[t]
 &=\bigl[d_{i,i}^{\mathrm{A2G}}[t],\,\theta_{i,i}[t]\bigr], \label{eq:obs_geom_dir}\\
 \mathbf{g}_{i,l}^\mathrm{relay}[t]
 &=\bigl[d_{i,l}^{\mathrm{A2A}}[t],\,d_{l,i}^{\mathrm{A2G}}[t],\,\theta_{l,i}[t]\bigr],\quad l\neq i. \label{eq:obs_geom_relay}
 \end{align}
-The delayed-CSI reliability blocks are
+The delayed-throughput blocks are
 \begin{align}
 \mathbf{c}_i^\mathrm{dir}[t]
-&=\bigl[\tilde r_{i,i}^{\mathrm{tx}}[t],\,\ell_{i,i}^\mathrm{prev}[t-1],\,p_{i,i}^{\mathrm{NLoS}}[t],\,\sigma_{i,i}^{\mathrm{tx}}[t]\bigr], \label{eq:obs_rel_dir}\\
+&=\bigl[\tilde r_{i,i}^{\mathrm{tx}}[t]\bigr], \label{eq:obs_rel_dir}\\
 \mathbf{c}_{i,l}^\mathrm{relay}[t]
-&=\bigl[\tilde r_{i,l}^{\mathrm{tx}}[t],\,\ell_{l,i}^\mathrm{prev}[t-1],\,p_{l,i}^{\mathrm{NLoS}}[t],\,\sigma_{i,l}^{\mathrm{tx}}[t]\bigr],\quad l\neq i, \label{eq:obs_rel_relay}
+&=\bigl[\tilde r_{i,l}^{\mathrm{tx}}[t]\bigr],\quad l\neq i, \label{eq:obs_rel_relay}
 \end{align}
-where $\ell_{u,v}^\mathrm{prev}[t-1]\in\{0,1\}$ is the previous observed LoS flag of the A2G hop from UAV $u$ to pilot $v$, $p_{u,v}^{\mathrm{NLoS}}[t]\triangleq 1-P_{u,v}^{\mathrm{LoS}}[t]$ is the predicted NLoS probability of that A2G hop, and $\sigma_{i,l}^{\mathrm{tx}}[t]$ is the predicted standard deviation of the end-to-end transmission rate. For relay transmission, the uncertainty descriptors are taken from the forwarding A2G hop because the A2A hop is assumed LoS. The previous-slot feedback block is
+where $\tilde r_{i,l}^{\mathrm{tx}}[t]$ is the one-slot delayed estimate of the end-to-end transmission rate defined in Section II-B3. The previous-slot feedback block is
 \begin{equation}
 \mathbf{h}_i[t]
 =\bigl[U_i[t-1],\,s_i^\mathrm{prev}[t-1]\bigr],
@@ -327,37 +327,41 @@ where $U_i[t-1]$ is the previous-slot delivered quality utility and $s_i^\mathrm
 After the link decision is made, the implementation exposes a zero-masked selected-link geometry summary
 \begin{equation}
 \bar{\mathbf{g}}_i^\mathrm{sel}[t]
-=\bigl[\bar d_i^\mathrm{dir}[t],\,\bar\theta_i^\mathrm{dir}[t],\,b_i^\mathrm{relay}[t],\,\bar d_i^\mathrm{relay,A2G}[t],\,\bar d_i^\mathrm{relay,A2A}[t],\,\bar\theta_i^\mathrm{relay}[t]\bigr],
+=\bigl[& \bar d_i^\mathrm{dir}[t],\,\bar\theta_i^\mathrm{dir}[t],\,b_i^\mathrm{relay}[t],\,\nonumber\\
+& \bar d_i^\mathrm{relay,A2G}[t],\,\bar d_i^\mathrm{relay,A2A}[t],\,\bar\theta_i^\mathrm{relay}[t]\bigr],
 \label{eq:obs_sel_geom}
 \end{equation}
-where the direct-link entries are set to zero when relay transmission is selected, the relay-path entries are set to zero for direct transmission, and $b_i^\mathrm{relay}[t]\in\{0,1\}$ indicates whether stream $i$ uses relaying. The corresponding selected-link reliability block is
+where the direct-link entries are set to zero when relay transmission is selected, the relay-path entries are set to zero for direct transmission, and $b_i^\mathrm{relay}[t]\in\{0,1\}$ indicates whether stream $i$ uses relaying. The corresponding selected-link delayed-throughput block is
 \begin{equation}
 \bar{\mathbf{c}}_i^\mathrm{sel}[t]
-=\bigl[\tilde r_{i,\hat\beta_i[t]}^{\mathrm{tx}}[t],\,\ell_i^\mathrm{prev}[t-1],\,p_i^{\mathrm{NLoS}}[t],\,\sigma_i^{\mathrm{tx}}[t]\bigr].
+=\bigl[\tilde r_{i,\hat\beta_i[t]}^{\mathrm{tx}}[t]\bigr].
 \label{eq:obs_sel_rel}
 \end{equation}
 Here, $\hat\beta_i[t]$ denotes the forwarding node selected for stream $i$ by the link-selection stage; its construction is detailed in Section III-A. Using this shorthand, the observations of the link-selection, resource-allocation, and QP agents are written as ordered concatenation vectors. In particular, the relay-candidate terms in $\mathbf{o}_i^\mathrm{L}[t]$ are concatenated according to the shortlist order $(l_{i,1}[t],\ldots,l_{i,K}[t])$, where $\mathcal{K}_i[t]=\{l_{i,1}[t],\ldots,l_{i,K}[t]\}$ denotes the top-$K$ relay shortlist for stream $i$, and $\mathbf{o}^\mathrm{R}[t]$ stacks per-stream blocks in the fixed stream-index order $(1,\ldots,I)$:
 \begin{align}
 \mathbf{o}_i^\mathrm{L}[t]
 &=\Bigl[
-\begin{aligned}[t]
-&\mathbf{g}_i^\mathrm{dir}[t],\,\mathbf{c}_i^\mathrm{dir}[t],\,
-\mathbf{g}_{i,l_{i,1}[t]}^\mathrm{relay}[t],\,\mathbf{c}_{i,l_{i,1}[t]}^\mathrm{relay}[t],\\
-&\ldots,\,
-\mathbf{g}_{i,l_{i,K}[t]}^\mathrm{relay}[t],\,\mathbf{c}_{i,l_{i,K}[t]}^\mathrm{relay}[t]\Bigr]
-\end{aligned}
- \label{eq:obs_link}
+\mathbf{g}_i^\mathrm{dir}[t],\,\mathbf{c}_i^\mathrm{dir}[t],\,
+\mathbf{g}_{i,l_{i,1}[t]}^\mathrm{relay}[t],\,\mathbf{c}_{i,l_{i,1}[t]}^\mathrm{relay}[t], \notag\\
+&\qquad \ldots,\,
+\mathbf{g}_{i,l_{i,K}[t]}^\mathrm{relay}[t],\,\mathbf{c}_{i,l_{i,K}[t]}^\mathrm{relay}[t]
+\Bigr]
+\label{eq:obs_link}
 \\
 \mathbf{o}^\mathrm{R}[t]
 &=\Bigl[
 \bar{\mathbf{g}}_1^\mathrm{sel}[t],\,\bar{\mathbf{c}}_1^\mathrm{sel}[t],\,\mathbf{h}_1[t],
-\ldots,\, \bar{\mathbf{g}}_I^\mathrm{sel}[t],\,\bar{\mathbf{c}}_I^\mathrm{sel}[t],\,\mathbf{h}_I[t]
-\Bigr], \label{eq:obs_alloc}\\
+\ldots,\,\bar{\mathbf{g}}_I^\mathrm{sel}[t],\,\bar{\mathbf{c}}_I^\mathrm{sel}[t],\,\mathbf{h}_I[t]
+\Bigr]
+\label{eq:obs_alloc}
+\\
 \mathbf{o}_i^\mathrm{Q}[t]
-&=\Bigl[\bar{\mathbf{g}}_i^\mathrm{sel}[t],\,\tilde R_i^\mathrm{tx}[t],\,U_i[t-1],\,1-s_i^\mathrm{prev}[t-1],\\
-&\qquad \sigma_i^\mathrm{srv}[t],\,\ell_i^\mathrm{prev}[t-1],\,p_i^{\mathrm{NLoS}}[t]\Bigr]. \label{eq:obs_qp}
+&=\Bigl[
+\bar{\mathbf{g}}_i^\mathrm{sel}[t],\,\tilde R_i^\mathrm{tx}[t],\,U_i[t-1],\,1-s_i^\mathrm{prev}[t-1]
+\Bigr]
+\label{eq:obs_qp}
 \end{align}
-with $\sigma_i^\mathrm{srv}[t]=\hat\alpha_i[t]\sigma_i^{\mathrm{tx}}[t]$, where $\hat\alpha_i[t]$ denotes the resource share assigned to stream $i$ by the resource-allocation stage; its construction is detailed in Section III-B. The three stages therefore share a common observation vocabulary while differing in whether they process candidate-path features, global selected-link features, or post-allocation service-rate information.
+Here, $\hat\alpha_i[t]$ denotes the resource share assigned to stream $i$ by the resource-allocation stage; its construction is detailed in Section III-B. The three stages therefore share a common observation vocabulary while differing in whether they process candidate-path geometry with delayed throughput estimates, global selected-link geometry with previous-slot feedback, or post-allocation service-rate information.
 
 \subsection{Relay Selection With a Top-$K$ Candidate Set}
 At the beginning of slot $t$, the coordinator estimates end-to-end rates using current geometry and one-slot delayed channel measurements. For each stream $i$, we first rank all other UAVs $l\in\mathcal{I}\setminus\{i\}$ according to the predicted end-to-end rate $\tilde r_{i,l}^{\mathrm{tx}}[t]$ and retain the top-$K$ relays, where $K$ is a design parameter denoting the number of relay candidates exposed to each link agent:
@@ -378,28 +382,23 @@ l_{i,k}[t], & \text{if } a_i^\mathrm{L}[t]=k\in\{1,\ldots,K\}.
 \end{cases}
 \end{equation}
 
-The observation $\mathbf{o}_i^\mathrm{L}[t]$ therefore consists of the direct A2G features together with the candidate relay-path features in the shortlist. In particular, the reliability block includes delayed-CSI-based indicators such as the previous LoS flag, the predicted next-slot NLoS probability, and the predicted throughput standard deviation of each option. These features help distinguish between high-rate but fragile relay choices and slightly weaker but more reliable alternatives.
+The observation $\mathbf{o}_i^\mathrm{L}[t]$ therefore consists of the direct A2G features together with the candidate relay-path features in the shortlist. In addition, it includes one-slot delayed end-to-end throughput estimates for the direct option and each shortlisted relay option, allowing the agent to combine current geometry with recent link-performance information.
 
 \subsection{Resource Allocation}
-After the relay decision $\hat\beta_i[t]$ is fixed, the resource-allocation agent determines the orthogonal resource shares for all streams. Unlike the conference version, the proposed method does not use uniform allocation. Instead, it learns continuous adjustments to equal sharing according to the observed network state.
+After the relay decision $\hat\beta_i[t]$ is fixed, the resource-allocation agent determines the orthogonal resource shares for all streams. Unlike the conference version, the proposed method does not use uniform allocation. Instead, it directly learns a simplex-constrained share vector according to the observed network state.
 
-Although \eqref{prob:P1} allows $\sum_{i\in\mathcal{I}}\alpha_i[t]\le 1$, the proposed allocator restricts attention to full-utilization allocations satisfying $\sum_{i\in\mathcal{I}}\hat\alpha_i[t]=1$. This is without loss of optimality because $R_i^\mathrm{tx}[t]$ is nondecreasing in $\alpha_i[t]$ and the objective in \eqref{prob:P1} contains no explicit penalty for using more slot resources. Therefore, any feasible allocation with unused resources can be converted into another feasible allocation that assigns the leftover share to one or more streams without decreasing the objective value, implying that an optimal full-utilization solution always exists.
+Although \eqref{prob:P1} allows $\sum_{i\in\mathcal{I}}\alpha_i[t]\le 1$, the proposed allocator restricts the action space to the full-utilization simplex $\sum_{i\in\mathcal{I}}\hat{\alpha}_i[t]=1$ to simplify policy learning and avoid degenerate idle allocations. This yields a structured approximation to \eqref{prob:P1} that is consistent with the implemented policy class.
 
-Let $z_i[t]\in[-1,1]$ denote the continuous preference score output by the resource-allocation agent for stream $i$. Using temperature $\tau_\mathrm{sm}>0$, the policy-induced share is
+Let $\boldsymbol{\kappa}[t]=[\kappa_1[t],\ldots,\kappa_I[t]]^\top$ denote the positive concentration vector output by the resource-allocation policy network, where $\kappa_i[t]>0$ for all $i\in\mathcal{I}$. The allocator then parameterizes a Dirichlet distribution over the resource-share simplex and draws
 \begin{equation}
-\pi_i[t]
-= \frac{\exp\!\left(z_i[t]/\tau_\mathrm{sm}\right)}
-{\sum_{j\in\mathcal{I}}\exp\!\left(z_j[t]/\tau_\mathrm{sm}\right)}.
+\mathbf{a}^\mathrm{R}[t] \sim \mathrm{Dir}\!\left(\boldsymbol{\kappa}[t]\right),
 \end{equation}
-The final resource share is obtained by mixing this policy share with equal allocation:
+where $\mathbf{a}^\mathrm{R}[t]=[a_1^\mathrm{R}[t],\ldots,a_I^\mathrm{R}[t]]^\top$ satisfies $a_i^\mathrm{R}[t]\ge 0$ and $\sum_{i\in\mathcal{I}} a_i^\mathrm{R}[t]=1$ by construction. The resource share applied to stream $i$ is therefore
 \begin{equation}
-\hat\alpha_i[t]
-= (1-\lambda)\frac{1}{I} + \lambda \pi_i[t],
-\label{eq:residual_mix}
+\hat\alpha_i[t] = a_i^\mathrm{R}[t].
 \end{equation}
-where $\lambda\in[0,1]$ is the mixing coefficient. Thus, equal allocation serves as a stabilizing reference point, while the learned policy redistributes resources according to predicted link quality and stream demand. This can be interpreted as a residual correction to equal sharing. Equation \eqref{eq:residual_mix} guarantees feasibility and preserves a nonzero equal-allocation component even when the learned policy becomes highly selective.
 
-The resource-allocation observation $\mathbf{o}^\mathrm{R}[t]$ is global at the slot level and aggregates selected-link geometry and reliability statistics together with previous-slot feedback from all streams. The resulting predicted service rate is
+The resource-allocation observation $\mathbf{o}^\mathrm{R}[t]$ is global at the slot level and aggregates selected-link geometry together with delayed throughput and previous-slot feedback from all streams. The resulting predicted service rate is
 \begin{equation}
 \tilde R_i^\mathrm{tx}[t]
 = \hat\alpha_i[t] B_\mathrm{tot}\tilde r_{i,\hat\beta_i[t]}^{\mathrm{tx}}[t].
@@ -413,7 +412,7 @@ The resource-allocation observation $\mathbf{o}^\mathrm{R}[t]$ is global at the 
     \label{fig:360_degree_video}
 \end{figure}
 
-Direct per-tile QP selection yields an action space of size $|\mathcal{Q}|^{MN}$ and is impractical. We therefore adopt the region-based bi-level encoding scheme illustrated in Fig.~\ref{fig:360_degree_video}. For UAV $i$, the QP action at slot $t$ is
+Consistent with this structured approximation, direct per-tile QP selection yields an action space of size $|\mathcal{Q}|^{MN}$ and is impractical. We therefore adopt the region-based bi-level encoding scheme illustrated in Fig.~\ref{fig:360_degree_video}. For UAV $i$, the QP action at slot $t$ is
 \begin{equation}
 a_i^\mathrm{Q}[t]
 = \Bigl(q_i^\mathrm{in}[t],\, q_i^\mathrm{out}[t],\, w_i^\mathrm{azi}[t],\, w_i^\mathrm{up}[t],\, w_i^\mathrm{down}[t]\Bigr),
@@ -428,19 +427,18 @@ q_i^{\mathrm{out}}[t], & \text{otherwise}.
 \end{cases}
 \end{equation}
 
-The QP agent uses $\mathbf{o}_i^\mathrm{Q}[t]$, which augments the selected-link geometry and reliability features with the post-allocation service-rate prediction and previous-slot utility and stall feedback. The uncertainty indicators associated with the selected link, such as the throughput standard deviation and predicted NLoS probability, help the QP stage trade off aggressive FoV enhancement against stall avoidance.
+The QP agent uses $\mathbf{o}_i^\mathrm{Q}[t]$, which augments the selected-link geometry with the post-allocation service-rate prediction and previous-slot utility and stall feedback. This lets the QP stage react to recent delivery outcomes without assuming access to current channel statistics.
 
 \subsection{Hierarchical Training and Reward Design}
 The three stages are trained jointly with recurrent PPO-style policies. Recurrent policies are important because the environment is partially observed: the agents do not observe the instantaneous current large-scale loss realization or the exact pilot viewport, and must instead infer latent conditions from delayed CSI and QoE feedback.
+The link-selection and QP agents use categorical policies over discrete action sets, whereas the resource-allocation agent uses a Dirichlet policy over the simplex of feasible resource shares.
 
-For UAV $i$, the QoE-based reward is
+For UAV $i$, the per-slot reward is
 \begin{equation}
-r_i[t]
-= \mathrm{QoE}_i[t]
-- w^\mathrm{qp}\max\!\bigl(q_i^\mathrm{in}[t]-q_i^\mathrm{out}[t],0\bigr),
+r_i[t] = \mathrm{QoE}_i[t].
 \label{eq:reward_def}
 \end{equation}
-where $w^\mathrm{qp}\ge 0$ penalizes undesirable assignments in which the inner region is encoded more coarsely than the outer region. The link agents and QP agents associated with stream $i$ receive the same reward $r_i[t]$, while the resource-allocation agent receives the mean reward across all streams at the current slot. This reward design aligns all stages with the same end objective while still allowing the resource-allocation stage to act on global state information.
+The link agents and QP agents associated with stream $i$ receive the same reward $r_i[t]$, while the resource-allocation agent receives the mean reward across all streams at the current slot. This reward design aligns all stages with the same end objective while still allowing the resource-allocation stage to act on global state information.
 
 \section{Experimental Results}
 \begin{figure}[!t]
@@ -481,8 +479,7 @@ $(a_\mathrm{LoS},b_\mathrm{LoS})$ & $(12.08,0.11)$ &
 $w^\mathrm{sp}$ & $1.0$ \\
 $z_i^\mathrm{UAV}[t]$ & $[90,110]$ m &
 $S$ & $15.0$ \\
-$d_\mathrm{corr}^\mathrm{LoS}$ & $50$ m &
-$w^\mathrm{qp}$ & $0.1$ \\
+$d_\mathrm{corr}^\mathrm{LoS}$ & $50$ m & & \\
 \hline
 \end{tabular}
 \end{table}

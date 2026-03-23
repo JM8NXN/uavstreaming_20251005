@@ -76,7 +76,6 @@ python onpolicy/scripts/train/train_uav.py \
   --weight_temp_jit 0.4 \
   --weight_space_jit 1.0 \
   --stall_penalty 15.0 \
-  --qp_penalty 0.1 \
   --uav_speed_mps 5.0 \
   --total_bandwidth 20e6 \
   --uav_tx_psd_mw_per_mhz 5.0 \

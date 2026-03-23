@@ -27,7 +27,7 @@ class ACTLayer(nn.Module):
             use_dirichlet = (
                 args is not None
                 and getattr(args, "agent_role", "") == "allocator"
-                and getattr(args, "allocator_action_dist", "gaussian_softmax") == "dirichlet"
+                and getattr(args, "time_allocation_mode", "") == "dirichlet"
             )
             if use_dirichlet:
                 self.dirichlet_box = True

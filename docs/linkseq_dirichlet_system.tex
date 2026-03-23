@@ -1,0 +1,191 @@
+% System description for the current linkseq_dirichlet setting.
+% This file is intended to be \input{}-ed from a paper manuscript.
+
+\section{Hierarchical Link Selection with Dirichlet Time Allocation}
+\label{sec:linkseq_dirichlet}
+
+We consider a multi-UAV video streaming system with $N$ UAVs. Each UAV $i \in \{1,\dots,N\}$ serves its paired ground user while optionally using another UAV as a decode-and-forward relay. The current implementation used in \texttt{linkseq\_dirichlet} instantiates a three-stage hierarchical policy at every decision step:
+\begin{enumerate}
+    \item \textbf{link selection stage}: each UAV selects either direct transmission or one of the top-$K$ relay candidates;
+    \item \textbf{time-allocation stage}: a single allocator agent outputs a continuous nonnegative vector and the environment normalizes it into a TDMA share over UAVs;
+    \item \textbf{QP stage}: each UAV selects tile-split encoding parameters for its video stream.
+\end{enumerate}
+In the current training script, $K=4$, relay is enabled, tile-split encoding is enabled, and all policies are trained by RMAPPO with recurrent actors.
+
+\subsection{Observation Spaces}
+The hierarchical environment uses the \texttt{full} observation mode. Distances are normalized by the area side length $L_{\mathrm{area}}$, elevation angles are normalized by $90^\circ$, and rates are normalized by $R_{\mathrm{scale}} = 2.0 \times 10^6$ bps.
+
+\paragraph{Link-selection agent observation.}
+For UAV $i$, the link-selection observation contains:
+\begin{enumerate}
+    \item direct-link geometry:
+    \begin{equation}
+        \left[
+        \frac{d^{\mathrm{p2u}}_{i,i}}{L_{\mathrm{area}}},
+        \frac{\theta_{i,i}}{90^\circ}
+        \right];
+    \end{equation}
+    \item for each relay candidate $m \in \{1,\dots,K\}$ with candidate index $\pi_i^{(m)}$:
+    \begin{equation}
+        \left[
+        \frac{d^{\mathrm{u2u}}_{i,\pi_i^{(m)}}}{L_{\mathrm{area}}},
+        \frac{d^{\mathrm{p2u}}_{i,\pi_i^{(m)}}}{L_{\mathrm{area}}},
+        \frac{\theta_{i,\pi_i^{(m)}}}{90^\circ}
+        \right];
+    \end{equation}
+    \item option-wise predicted link rates for the direct option and all relay options:
+    \begin{equation}
+        \left[
+        \frac{\hat{r}_{i,0}}{R_{\mathrm{scale}}},
+        \frac{\hat{r}_{i,1}}{R_{\mathrm{scale}}},
+        \dots,
+        \frac{\hat{r}_{i,K}}{R_{\mathrm{scale}}}
+        \right];
+    \end{equation}
+    \item option-wise reliability features for all $K+1$ options:
+    \begin{equation}
+        \left[
+        \ell^{\mathrm{LoS,prev}}_{i,0:K},
+        p^{\mathrm{NLoS}}_{i,0:K},
+        \frac{\sigma_{i,0:K}}{R_{\mathrm{scale}}}
+        \right].
+    \end{equation}
+\end{enumerate}
+Therefore, the link-selection observation dimension is
+\begin{equation}
+    2 + 3K + (K+1) + 3(K+1) = 6 + 7K.
+\end{equation}
+
+\paragraph{Time-allocation agent observation.}
+The time-allocation agent observes a global summary over all UAVs. For each UAV $i$, the following twelve quantities are concatenated:
+\begin{equation}
+    \left[
+    \frac{\hat{r}_i}{R_{\mathrm{scale}}},
+    q_i^{\mathrm{prev}},
+    s_i^{\mathrm{prev}},
+    \tilde{d}_i^{\mathrm{dir}},
+    \tilde{\theta}_i^{\mathrm{dir}},
+    b_i^{\mathrm{relay}},
+    \tilde{d}_i^{\mathrm{relay-p2u}},
+    \tilde{d}_i^{\mathrm{relay-u2u}},
+    \tilde{\theta}_i^{\mathrm{relay}},
+    \ell_i^{\mathrm{LoS,prev}},
+    p_i^{\mathrm{NLoS}},
+    \frac{\sigma_i}{R_{\mathrm{scale}}}
+    \right].
+\end{equation}
+Thus, the allocator observation dimension is $12N$.
+
+\paragraph{QP-selection agent observation.}
+Each QP agent observes the base streaming state together with selected-link reliability information:
+\begin{equation}
+    \left[
+    \tilde{d}_i^{\mathrm{dir}},
+    \tilde{\theta}_i^{\mathrm{dir}},
+    b_i^{\mathrm{relay}},
+    \frac{\hat{c}_i}{R_{\mathrm{scale}}},
+    q_i^{\mathrm{prev}},
+    1 - s_i^{\mathrm{prev}},
+    \tilde{d}_i^{\mathrm{relay-p2u}},
+    \tilde{d}_i^{\mathrm{relay-u2u}},
+    \tilde{\theta}_i^{\mathrm{relay}},
+    \frac{\tau_i \sigma_i}{R_{\mathrm{scale}}},
+    \ell_i^{\mathrm{LoS,prev}},
+    p_i^{\mathrm{NLoS}}
+    \right].
+\end{equation}
+Hence, in the current \texttt{full} mode, each QP agent observes $12$ scalar features.
+
+\subsection{Link Candidate Set}
+For each UAV $i$, the environment prepares one direct option and $K$ relay candidates. Let option $k=0$ denote direct transmission and $k \in \{1,\dots,K\}$ denote relay transmission through candidate UAV $\pi_i^{(k)}$. For each option, the environment computes:
+\begin{itemize}
+    \item predicted link rate $\hat{r}_{i,k}$ used by the policy;
+    \item realized link rate $r_{i,k}$ used for environment transition and reward;
+    \item auxiliary reliability features, including the previous-step LoS observation, the current NLoS probability, and the predicted rate standard deviation.
+\end{itemize}
+If relay is selected, the effective end-to-end rate is determined by the relay bottleneck model implemented in the environment; otherwise the direct air-to-ground rate is used.
+
+\subsection{Stage 1: Link Selection Policy}
+Each UAV-level link agent outputs a discrete action
+\begin{equation}
+    a_i^{\mathrm{link}} \in \{0,1,\dots,K\},
+\end{equation}
+where $0$ means direct transmission and $k \ge 1$ means selecting the $k$-th ranked relay candidate. The selected option determines
+\begin{equation}
+    \hat{r}_i = \hat{r}_{i,a_i^{\mathrm{link}}}, \qquad
+    r_i = r_{i,a_i^{\mathrm{link}}}.
+\end{equation}
+
+\subsection{Stage 2: Dirichlet Time Allocation}
+After link selection, a single allocator agent outputs a continuous vector
+\begin{equation}
+    \mathbf{u} = [u_1,\dots,u_N]^\top,\qquad u_i \in [0,1].
+\end{equation}
+The environment interprets this vector as nonnegative allocation weights and normalizes it directly:
+\begin{equation}
+    \tau_i =
+    \frac{\max(u_i, 0)}{\sum_{j=1}^{N}\max(u_j, 0)}.
+\end{equation}
+If the action is malformed, non-finite, or has zero total mass, the environment falls back to equal allocation,
+\begin{equation}
+    \tau_i = \frac{1}{N}.
+\end{equation}
+The resulting allocated rate for UAV $i$ is
+\begin{equation}
+    \hat{c}_i = \tau_i \hat{r}_i,\qquad
+    c_i = \tau_i r_i,
+\end{equation}
+where $\hat{c}_i$ is exposed to subsequent observations and $c_i$ is used by the environment to evaluate whether the chosen video configuration is supportable.
+
+\subsection{Stage 3: Tile-Split QP Control}
+Each UAV then selects tile-split encoding parameters
+\begin{equation}
+    a_i^{\mathrm{qp}} =
+    \bigl(q_i^{\mathrm{in}}, q_i^{\mathrm{out}}, w_i^{\mathrm{H}}, w_i^{\mathrm{N}}, w_i^{\mathrm{S}}\bigr),
+\end{equation}
+where $q_i^{\mathrm{in}}$ and $q_i^{\mathrm{out}}$ denote FoV-inside and FoV-outside QP levels, and $(w_i^{\mathrm{H}}, w_i^{\mathrm{N}}, w_i^{\mathrm{S}})$ controls the encoded in-region. Transmission succeeds only if
+\begin{equation}
+    c_i \ge R_i(a_i^{\mathrm{qp}}),
+\end{equation}
+where $R_i(\cdot)$ is the required bitrate of the tile-split configuration.
+
+\subsection{Reward Function}
+If $c_i < R_i(a_i^{\mathrm{qp}})$, UAV $i$ incurs a stall penalty:
+\begin{equation}
+    r_i^{\mathrm{stall}} = -\lambda_{\mathrm{stall}}.
+\end{equation}
+Otherwise, the stream is delivered successfully and the environment computes a QoE-style reward composed of bitrate utility, temporal jitter, and spatial jitter penalties:
+\begin{equation}
+    r_i =
+    u_i^{\mathrm{qual}}
+    - \lambda_{\mathrm{temp}} u_i^{\mathrm{temp}}
+    - \lambda_{\mathrm{sp}} u_i^{\mathrm{sp}}.
+\end{equation}
+The allocator agent receives the mean reward across UAVs:
+\begin{equation}
+    r^{\mathrm{alloc}} = \frac{1}{N}\sum_{i=1}^{N} r_i.
+\end{equation}
+
+\subsection{Transition Order}
+One environment step proceeds as follows:
+\begin{align}
+    \text{link selection} &\rightarrow \text{Dirichlet allocation} \rightarrow \text{QP control} \nonumber\\
+    &\rightarrow \text{QoE evaluation} \rightarrow \text{channel/mobility update}.
+\end{align}
+
+\subsection{Training Configuration}
+The current script \texttt{train\_uav\_linkseq\_dirichlet.sh} uses the following main settings:
+\begin{itemize}
+    \item scenario: Chicago hotspot trajectory;
+    \item number of UAVs: $N=10$;
+    \item episode length: $200$;
+    \item total training steps: $5 \times 10^6$;
+    \item bandwidth: $20$ MHz;
+    \item UAV transmit PSD: $5$ mW/MHz;
+    \item UAV speed: $5$ m/s;
+    \item algorithm: RMAPPO with recurrent policy;
+    \item link candidate count: $K=4$.
+\end{itemize}
+
+\subsection{Interpretation}
+The key design choice in \texttt{linkseq\_dirichlet} is that the allocator learns the entire normalized schedule directly rather than a residual correction around equal sharing. This keeps the interface simple: the allocator outputs a full-share proposal, the environment projects it onto the simplex, and the downstream QP stage consumes the resulting per-UAV capacity together with uncertainty-aware selected-link features.
