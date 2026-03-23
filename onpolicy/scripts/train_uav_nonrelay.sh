@@ -1,5 +1,5 @@
 #!/bin/sh
-# RMAPPo hierarchical link-selection training script with residual continuous allocator.
+# RMAPPo hierarchical link-selection training script with a residual continuous Gaussian allocator.
 
 set -eu
 
@@ -15,7 +15,6 @@ exp="rl-link-top${link_candidate_count}-split-residual-continuous"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
-allocator_action_dist="dirichlet"
 
 
 echo "movement mode: ${movement_mode}"
@@ -44,7 +43,6 @@ for move in ${movement_mode}; do
                                 --tile_split_mode "${tile_split_mode}" \
                                 --link_selection_mode "${link_selection_mode}" \
                                 --link_candidate_count "${link_candidate_count}" \
-                                --allocator_action_dist "${allocator_action_dist}" \
                                 --num_agents "${num_agents}" \
                                 --seed "${seed}" \
                                 --n_training_threads 8 \

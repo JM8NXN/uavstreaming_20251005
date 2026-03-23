@@ -57,12 +57,7 @@ SEQ_SUPPORTED_ALGOS = (
     "dqn",
     "sac_discrete",
 )
-HIER_ALLOCATOR_MODES = (
-    "residual_discrete",
-    "residual_continuous",
-    "target_rate_discrete",
-    "target_rate_continuous",
-)
+HIER_ALLOCATOR_MODES = ("residual_continuous", "dirichlet")
 HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2")
 
 
@@ -75,7 +70,7 @@ def _is_hier_link_mode(all_args):
 
 
 def _uses_hierarchical_allocator_env(all_args):
-    return _is_residual_allocator_mode(all_args) or _is_target_rate_allocator_mode(all_args)
+    return _is_residual_allocator_mode(all_args)
 
 
 def _uses_hierarchical_runner(all_args):
@@ -83,11 +78,7 @@ def _uses_hierarchical_runner(all_args):
 
 
 def _is_residual_allocator_mode(all_args):
-    return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES[:2]
-
-
-def _is_target_rate_allocator_mode(all_args):
-    return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES[2:]
+    return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES
 
 
 def _is_continuous_action_algorithm(all_args):
@@ -167,7 +158,6 @@ def main(args):
     is_hier_link_mode = _is_hier_link_mode(all_args)
     uses_hier_runner = _uses_hierarchical_runner(all_args)
     is_residual_allocator_mode = _is_residual_allocator_mode(all_args)
-    is_target_rate_allocator_mode = _is_target_rate_allocator_mode(all_args)
 
     required_mode_args = ("time_allocation_mode", "relay_mode", "tile_split_mode")
     missing_mode_args = [k for k in required_mode_args if getattr(all_args, k) is None]
@@ -179,19 +169,6 @@ def main(args):
 
     is_seq_mode = _is_seq_mode(all_args)
     env_cls = resolve_env_class(all_args)
-
-    if is_target_rate_allocator_mode and not uses_hier_runner:
-        raise ValueError(f"--time_allocation_mode {all_args.time_allocation_mode} requires the hierarchical UAV env.")
-
-    if all_args.allocator_action_dist == "dirichlet":
-        if not (
-            uses_hier_runner
-            and all_args.time_allocation_mode == "residual_continuous"
-        ):
-            raise ValueError(
-                "--allocator_action_dist dirichlet is supported only with "
-                "--time_allocation_mode residual_continuous in the hierarchical UAV env."
-            )
 
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
         raise ValueError(

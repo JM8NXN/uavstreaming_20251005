@@ -1,5 +1,5 @@
 #!/bin/sh
-# Greedy link selection + residual continuous Dirichlet allocator + PPO QP training script.
+# Greedy link selection + residual continuous Gaussian allocator + PPO QP training script.
 
 set -eu
 
@@ -15,7 +15,6 @@ exp="greedy-link-split-residual-continuous"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
-allocator_action_dist="dirichlet"
 
 echo "movement mode: ${movement_mode}"
 echo "---------------------------------------------"
@@ -42,7 +41,6 @@ for move in ${movement_mode}; do
                                 --tile_split_mode "${tile_split_mode}" \
                                 --link_selection_mode "${link_selection_mode}" \
                                 --link_candidate_count "${link_candidate_count}" \
-                                --allocator_action_dist "${allocator_action_dist}" \
                                 --num_agents "${num_agents}" \
                                 --seed "${seed}" \
                                 --n_training_threads 8 \
