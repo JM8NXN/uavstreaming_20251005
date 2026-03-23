@@ -75,7 +75,6 @@ for move in ${movement_mode}; do
                                         --weight_space_jit "${sp_weight}" \
                                         --stall_penalty "${stall_penalty}" \
                                         --uav_speed_mps 5.0 \
-                                        --qp_penalty 0.1 \
                                         --total_bandwidth "${bandwidth}"
                                 done
                             done

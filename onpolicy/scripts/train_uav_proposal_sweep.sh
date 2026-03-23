@@ -67,6 +67,5 @@ for w in ${weight_coeffs}; do
                 --use_centralized_V \
                 --gae_lambda 0.97 \
                 --weight_temp_jit 0.4 \
-                --weight_space_jit 0.6 \
-                --qp_penalty 0.1
+                --weight_space_jit 0.6
 done

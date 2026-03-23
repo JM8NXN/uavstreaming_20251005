@@ -72,7 +72,6 @@ for move in ${movement_mode}; do
                                     --lagrangian_lambda_init 0.0 \
                                     --lagrangian_lambda_max 100.0 \
                                     --uav_speed_mps 5.0 \
-                                    --qp_penalty 0.1 \
                                     --total_bandwidth "${bandwidth}" \
                                     --uav_tx_psd_mw_per_mhz 5.0 \
                                     --alpha_bins 5 \
