@@ -34,6 +34,16 @@ class UAVRunnerHierSeq(Runner):
 
         super(UAVRunnerHierSeq, self).__init__(config)
 
+        self.entropy_start = self.all_args.entropy_coef_start \
+                             if hasattr(self.all_args, "entropy_coef_start") else self.trainer[0].entropy_coef
+        self.entropy_end = self.all_args.entropy_coef_end \
+                           if hasattr(self.all_args, "entropy_coef_end") else self.trainer[0].entropy_coef
+        self.entropy_steps_end = getattr(self.all_args, "entropy_steps_end", None)
+        self.use_entropy_decay = getattr(self.all_args, "use_linear_entropy_decay", False)
+
+        if self.use_entropy_decay and self.entropy_steps_end > self.num_env_steps:
+            raise ValueError("entropy_steps_end should be smaller than num_env_steps")
+
         expected_agents = len(self.link_agent_ids) + self.n_uavs + (1 if self.use_allocator_stage else 0)
         if self.num_agents != expected_agents:
             raise ValueError(f"Expected {expected_agents} agents in hierarchical env, got {self.num_agents}.")
@@ -250,6 +260,25 @@ class UAVRunnerHierSeq(Runner):
                 continue
             policy.lr_decay(episode, episodes)
             visited.add(policy_id)
+
+    def _apply_entropy_decay_unique_trainers(self, total_num_steps):
+        steps_elapsed = min(total_num_steps, self.entropy_steps_end)
+        frac = (self.entropy_end - self.entropy_start) / self.entropy_steps_end
+        new_coef = self.entropy_start + frac * steps_elapsed
+
+        visited = set()
+        for agent_id in range(self.num_agents):
+            trainer = self.trainer[agent_id]
+            trainer_id = id(trainer)
+            if trainer_id in visited:
+                continue
+            trainer.entropy_coef = new_coef
+            visited.add(trainer_id)
+
+        if self.use_wandb:
+            wandb.log({"entropy_coef": new_coef}, step=total_num_steps)
+
+        return new_coef
 
     @torch.no_grad()
     def compute(self):
@@ -582,6 +611,10 @@ class UAVRunnerHierSeq(Runner):
         for episode in range(episodes):
             if self.use_linear_lr_decay:
                 self._apply_lr_decay_unique_policies(episode, episodes)
+
+            if self.use_entropy_decay:
+                total_num_steps = episode * self.episode_length * self.n_rollout_threads
+                self._apply_entropy_decay_unique_trainers(total_num_steps)
 
             infos = None
             self._pending_allocator = None

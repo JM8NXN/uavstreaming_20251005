@@ -3,7 +3,7 @@
 
 set -eu
 
-env="uavstream108"
+env="uavstream110"
 movement_mode="ts"
 algo="rmappo"
 time_allocation_mode="dirichlet"
@@ -11,7 +11,7 @@ relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_topk"
 link_candidate_count=4
-exp="rl-link-top${link_candidate_count}-split-dirichlet"
+exp="rl-link-top${link_candidate_count}-split-dirichlet-lr-change"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
@@ -48,7 +48,7 @@ for move in ${movement_mode}; do
                                 --n_training_threads 8 \
                                 --n_rollout_threads 40 \
                                 --episode_length 200 \
-                                --num_env_steps 5_000_000 \
+                                --num_env_steps 10_000_000 \
                                 --gain 0.05 \
                                 --use_feature_normalization \
                                 --hidden_size 128 \
@@ -58,8 +58,8 @@ for move in ${movement_mode}; do
                                 --clip_param 0.3 \
                                 --max_grad_norm 5.0 \
                                 --use_linear_entropy_decay \
-                                --entropy_coef_start 0.2 \
-                                --entropy_coef_end 0.05 \
+                                --entropy_coef_start 0.05 \
+                                --entropy_coef_end 0.01 \
                                 --actor_layer_N 2 \
                                 --critic_layer_N 2 \
                                 --use_eval \
