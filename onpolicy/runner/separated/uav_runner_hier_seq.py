@@ -7,7 +7,7 @@ from argparse import Namespace
 from onpolicy.runner.separated.base_runner import Runner
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all"))
 
 
 def _t2n(x):
@@ -80,6 +80,16 @@ class UAVRunnerHierSeq(Runner):
             groups.append(("allocator", [self.alloc_agent_id]))
         groups.append(("qp", list(self.qp_agent_ids)))
         return groups
+
+    def _get_policy_args(self, agent_id):
+        policy_args = Namespace(**vars(self.all_args))
+        if agent_id in self.link_agent_ids:
+            policy_args.agent_role = "link"
+        elif self.use_allocator_stage and agent_id == self.alloc_agent_id:
+            policy_args.agent_role = "allocator"
+        else:
+            policy_args.agent_role = "agent"
+        return policy_args
 
     @staticmethod
     def _coerce_metric_value(value):

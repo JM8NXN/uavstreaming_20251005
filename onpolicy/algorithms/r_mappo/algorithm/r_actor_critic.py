@@ -4,11 +4,115 @@ import gym
 from copy import deepcopy
 from onpolicy.algorithms.utils.util import init, check
 from onpolicy.algorithms.utils.cnn import CNNBase
-from onpolicy.algorithms.utils.mlp import MLPBase
+from onpolicy.algorithms.utils.mlp import MLPBase, MLPLayer
 from onpolicy.algorithms.utils.rnn import RNNLayer
 from onpolicy.algorithms.utils.act import ACTLayer
+from onpolicy.algorithms.utils.distributions import FixedCategorical
 from onpolicy.algorithms.utils.popart import PopArt
 from onpolicy.utils.util import get_shape_from_obs_space
+
+
+class AllLinkScorerActor(nn.Module):
+    """Shared link scorer used by rl_all link-selection agents."""
+
+    def __init__(self, args, obs_space, action_space, device=torch.device("cpu")):
+        super(AllLinkScorerActor, self).__init__()
+        self.hidden_size = args.hidden_size
+        self._gain = args.gain
+        self._use_orthogonal = args.use_orthogonal
+        self._use_feature_normalization = args.use_feature_normalization
+        self._use_policy_active_masks = args.use_policy_active_masks
+        self._use_naive_recurrent_policy = args.use_naive_recurrent_policy
+        self._use_recurrent_policy = args.use_recurrent_policy
+        self._recurrent_N = args.recurrent_N
+        self.tpdv = dict(dtype=torch.float32, device=device)
+
+        obs_shape = get_shape_from_obs_space(obs_space)
+        if len(obs_shape) != 1:
+            raise ValueError("AllLinkScorerActor expects a flat Box observation space.")
+
+        self.n_links = int(action_space.n)
+        obs_dim = int(obs_shape[0])
+        if obs_dim % self.n_links != 0:
+            raise ValueError(
+                f"rl_all observation dim {obs_dim} is not divisible by number of links {self.n_links}."
+            )
+        self.link_feature_dim = obs_dim // self.n_links
+
+        if self._use_feature_normalization:
+            self.feature_norm = nn.LayerNorm(self.link_feature_dim)
+
+        self.encoder = MLPLayer(
+            self.link_feature_dim,
+            self.hidden_size,
+            args.actor_layer_N,
+            self._use_orthogonal,
+            args.use_ReLU,
+        )
+
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            self.rnn = RNNLayer(self.hidden_size, self.hidden_size, self._recurrent_N, self._use_orthogonal)
+            scorer_dim = 2 * self.hidden_size
+        else:
+            scorer_dim = self.hidden_size
+
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][self._use_orthogonal]
+
+        def init_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=self._gain)
+
+        self.scorer = init_(nn.Linear(scorer_dim, 1))
+        self.to(device)
+
+    def _compute_logits(self, obs, rnn_states, masks, available_actions=None):
+        obs = check(obs).to(**self.tpdv)
+        rnn_states = check(rnn_states).to(**self.tpdv)
+        masks = check(masks).to(**self.tpdv)
+        if available_actions is not None:
+            available_actions = check(available_actions).to(**self.tpdv)
+
+        batch_size = obs.shape[0]
+        link_obs = obs.view(batch_size, self.n_links, self.link_feature_dim)
+        if self._use_feature_normalization:
+            link_obs = self.feature_norm(link_obs)
+
+        link_embed = self.encoder(link_obs.reshape(batch_size * self.n_links, self.link_feature_dim))
+        link_embed = link_embed.view(batch_size, self.n_links, self.hidden_size)
+
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            pooled = link_embed.mean(dim=1)
+            context, rnn_states = self.rnn(pooled, rnn_states, masks)
+            context = context.unsqueeze(1).expand(-1, self.n_links, -1)
+            scorer_input = torch.cat((link_embed, context), dim=-1)
+        else:
+            scorer_input = link_embed
+
+        logits = self.scorer(scorer_input).squeeze(-1)
+        if available_actions is not None:
+            logits = logits.masked_fill(available_actions == 0, -1.0e10)
+        return logits, rnn_states
+
+    def forward(self, obs, rnn_states, masks, available_actions=None, deterministic=False):
+        logits, rnn_states = self._compute_logits(obs, rnn_states, masks, available_actions)
+        action_logits = FixedCategorical(logits=logits)
+        actions = action_logits.mode() if deterministic else action_logits.sample()
+        action_log_probs = action_logits.log_probs(actions)
+        return actions, action_log_probs, rnn_states
+
+    def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
+        logits, _ = self._compute_logits(obs, rnn_states, masks, available_actions)
+        action = check(action).to(**self.tpdv)
+        if active_masks is not None:
+            active_masks = check(active_masks).to(**self.tpdv)
+
+        action_logits = FixedCategorical(logits=logits)
+        action_log_probs = action_logits.log_probs(action)
+        if active_masks is not None:
+            dist_entropy = (action_logits.entropy() * active_masks.squeeze(-1)).sum() / active_masks.sum()
+        else:
+            dist_entropy = action_logits.entropy().mean()
+        return action_log_probs, dist_entropy
+
 
 class R_Actor(nn.Module):
     """
@@ -29,6 +133,22 @@ class R_Actor(nn.Module):
         self._use_recurrent_policy = args.use_recurrent_policy
         self._recurrent_N = args.recurrent_N
         self.tpdv = dict(dtype=torch.float32, device=device)
+        self._use_all_link_scorer = (
+            getattr(args, "agent_role", "") == "link"
+            and getattr(args, "link_selection_mode", "") == "rl_all"
+        )
+
+        if self._use_all_link_scorer:
+            self.link_actor = AllLinkScorerActor(args, obs_space, action_space, device=device)
+            self.to(device)
+            self.algo = args.algorithm_name
+            if isinstance(action_space, gym.spaces.MultiDiscrete):
+                self.multi_discrete = True
+                self.nvec = torch.tensor(action_space.nvec, dtype=torch.long)
+                self.action_dim = int(self.nvec.sum())
+            else:
+                self.multi_discrete = False
+            return
 
         obs_shape = get_shape_from_obs_space(obs_space)
         base = CNNBase if len(obs_shape) == 3 else MLPBase
@@ -70,6 +190,8 @@ class R_Actor(nn.Module):
         masks = check(masks).to(**self.tpdv)
         if available_actions is not None:
             available_actions = check(available_actions).to(**self.tpdv)
+        if self._use_all_link_scorer:
+            return self.link_actor(obs, rnn_states, masks, available_actions, deterministic)
         actor_features = self.base(obs)
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
@@ -102,6 +224,8 @@ class R_Actor(nn.Module):
 
         if active_masks is not None:
             active_masks = check(active_masks).to(**self.tpdv)
+        if self._use_all_link_scorer:
+            return self.link_actor.evaluate_actions(obs, rnn_states, action, masks, available_actions, active_masks)
 
         actor_features = self.base(obs)
 

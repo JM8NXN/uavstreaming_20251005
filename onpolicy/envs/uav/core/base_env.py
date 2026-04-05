@@ -371,6 +371,7 @@ class UAVStreamCoreEnv(gym.Env):
         self.link_option_real = np.zeros((self.n_uavs, self.n_link_candidates + 1), dtype=np.float64)
         self.greedy_link_idx = np.zeros(self.n_uavs, dtype=int)
         self.selected_link_idx = np.zeros(self.n_uavs, dtype=int)
+        self._uav_indices = np.arange(self.n_uavs, dtype=np.int64)
         self.width_horizon      = np.zeros(self.n_uavs, dtype=int)
         self.width_vertical     = np.zeros(self.n_uavs, dtype=int)
 
@@ -605,41 +606,49 @@ class UAVStreamCoreEnv(gym.Env):
 
             self.stats_in_out_same += int(np.sum(self.qp_in == self.qp_out))
             fov_tile_count = int(self.all_fov_tiles)
+            width_h = np.asarray(self.width_horizon, dtype=np.int64)
+            width_n = np.asarray(self.width_vertical_north, dtype=np.int64)
+            width_s = np.asarray(self.width_vertical_south, dtype=np.int64)
+            ncols = np.where(width_h <= 0, 1, np.minimum(2 * width_h, self.n_tiles))
+            vspan = width_n + width_s
+            nrows = np.where(vspan <= 0, 1, np.minimum(vspan, self.m_tiles))
+            n_tiles_in = nrows * ncols
+            n_tiles_out = self.n_all_tiles - n_tiles_in
 
-            for uav_index in range(self.n_uavs):
+            idx_in = self.qp_in - self.qp_min
+            idx_out = self.qp_out - self.qp_min
+            br_tile_in = self._tile_br_table[idx_in]
+            br_tile_out = self._tile_br_table[idx_out]
+            total_required_bitrate = br_tile_in * n_tiles_in + br_tile_out * n_tiles_out
+
+            stall = self.total_transmission_rate < total_required_bitrate
+            stall_flags_qp = stall.astype(np.float32, copy=False)
+            if np.any(stall):
+                self.previous_fov_bitrate_mean[stall] = 0.0
+                self.reward[stall] -= self.stall_penalty
+                self.stats_stall_penalty += float(np.count_nonzero(stall)) * float(self.stall_penalty)
+                self.prev_stall_flag_obs[stall] = 1.0
+                self.prev_quality_log_obs[stall] = 0.0
+
+            success_indices = np.flatnonzero(~stall)
+            self.stats_n_sent_tiles += int(success_indices.size)
+            den = float(max(fov_tile_count, 1))
+            log_tile_in = self._log_tile_over_ref[idx_in]
+            log_tile_out = self._log_tile_over_ref[idx_out]
+
+            for uav_index in success_indices:
                 self._update_in_center_from_heading(uav_index)
                 in_rect = self._current_in_rect(
                     self.width_horizon[uav_index],
                     self.width_vertical_north[uav_index],
                     self.width_vertical_south[uav_index],
                 )
-                n_tiles_in = int(in_rect[1] * in_rect[3])
-                n_tiles_out = self.n_all_tiles - n_tiles_in
-
-                qp_in = int(self.qp_in[uav_index])
-                qp_out = int(self.qp_out[uav_index])
-                br_tile_in_bps = self._tile_br_table[qp_in - self.qp_min]
-                br_tile_out_bps = self._tile_br_table[qp_out - self.qp_min]
-
-                bitrate_in = br_tile_in_bps * n_tiles_in
-                bitrate_out = br_tile_out_bps * n_tiles_out
-                total_required_bitrate = bitrate_in + bitrate_out
-
-                if self.total_transmission_rate[uav_index] < total_required_bitrate:
-                    self.previous_fov_bitrate_mean[uav_index] = 0.0
-                    self.reward[uav_index] -= self.stall_penalty
-                    self.stats_stall_penalty += self.stall_penalty
-                    self.prev_stall_flag_obs[uav_index] = 1.0
-                    self.prev_quality_log_obs[uav_index] = 0.0
-                    stall_flags_qp[uav_index] = 1.0
-                    continue
-
-                self.stats_n_sent_tiles += 1
                 fov_rect = self._fov_rect_for_uav(uav_index)
-                den = float(max(fov_tile_count, 1))
                 n_fov_in = self._count_rect_overlap(in_rect, fov_rect)
                 p = n_fov_in / den
 
+                br_tile_in_bps = float(br_tile_in[uav_index])
+                br_tile_out_bps = float(br_tile_out[uav_index])
                 current_bitrate_mean = (
                     n_fov_in * br_tile_in_bps + (fov_tile_count - n_fov_in) * br_tile_out_bps
                 ) / den
@@ -661,8 +670,8 @@ class UAVStreamCoreEnv(gym.Env):
                 self.prev_quality_log_obs[uav_index] = util
                 self.prev_stall_flag_obs[uav_index] = 0.0
 
-                a = float(self._log_tile_over_ref[qp_in - self.qp_min])
-                b = float(self._log_tile_over_ref[qp_out - self.qp_min])
+                a = float(log_tile_in[uav_index])
+                b = float(log_tile_out[uav_index])
                 mean_log = p * a + (1.0 - p) * b
                 var_log = p * (a * a) + (1.0 - p) * (b * b) - mean_log * mean_log
                 var_log = max(0.0, float(var_log))
@@ -685,13 +694,14 @@ class UAVStreamCoreEnv(gym.Env):
         done_n = self._get_done()
         stall_rate_qp = float(np.mean(stall_flags_qp)) if self.n_uavs > 0 else 0.0
         info_n = {
-            "stats": self.get_stats(),
             "individual_reward": self.reward.copy(),      # shape (n_agents,)
             "episode_done": episode_finished,
             "episode_seed": self._episode_seed,
             "stall_flags_qp": stall_flags_qp.copy(),
             "stall_rate_qp": stall_rate_qp,
         }
+        if episode_finished:
+            info_n["stats"] = self.get_stats()
 
         return reward_n, np.array(done_n), info_n
 
@@ -1654,9 +1664,47 @@ class UAVStreamCoreEnv(gym.Env):
         Returns:
             np.ndarray: shape (n_uavs, obs_dim)
         """
-        obs_list = [self._get_obs_agent(i) for i in range(self.n_uavs)]
-        # すべての obs が同じ長さであれば stack 可能
-        return np.asarray(obs_list, dtype=np.float32) 
+        direct_p2u = np.asarray(np.diag(self.p2u_distance), dtype=np.float64) / self.scale_distance
+        direct_angle = np.asarray(np.diag(self.angles_deg), dtype=np.float64) / self.scale_degree
+        throughput = np.asarray(self.total_transmission_rate_obs, dtype=np.float64) / self.scale_transmission_rate
+        quality = np.asarray(self.prev_quality_log_obs, dtype=np.float64)
+        stall_flag = np.asarray(self.prev_stall_flag_obs, dtype=np.float64)
+        success_flag = 1.0 - stall_flag
+
+        if self.obs_mode == "compact":
+            return np.stack(
+                [direct_p2u, direct_angle, throughput, quality, success_flag],
+                axis=1,
+            ).astype(np.float32, copy=False)
+
+        relay_active = np.asarray(self.relay_actions, dtype=np.float64)
+        relay_partner = np.asarray(self.relay_uav_candidate[:, 0], dtype=np.int64)
+
+        relay_p2u = (
+            np.asarray(self.p2u_distance[self._uav_indices, relay_partner], dtype=np.float64) / self.scale_distance
+        )
+        relay_u2u = (
+            np.asarray(self.u2u_distance[self._uav_indices, relay_partner], dtype=np.float64) / self.scale_distance
+        )
+        relay_angle = (
+            np.asarray(self.angles_deg[self._uav_indices, relay_partner], dtype=np.float64) / self.scale_degree
+        )
+
+        obs = np.stack(
+            [
+                np.where(relay_active > 0.5, 0.0, direct_p2u),
+                np.where(relay_active > 0.5, 0.0, direct_angle),
+                relay_active,
+                throughput,
+                quality,
+                success_flag,
+                np.where(relay_active > 0.5, relay_p2u, 0.0),
+                np.where(relay_active > 0.5, relay_u2u, 0.0),
+                np.where(relay_active > 0.5, relay_angle, 0.0),
+            ],
+            axis=1,
+        )
+        return obs.astype(np.float32, copy=False)
 
     def _get_obs_agent(self, agent_number):
         obs = []

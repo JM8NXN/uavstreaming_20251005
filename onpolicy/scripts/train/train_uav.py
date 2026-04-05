@@ -58,7 +58,7 @@ SEQ_SUPPORTED_ALGOS = (
     "sac_discrete",
 )
 HIER_ALLOCATOR_MODES = ("residual_continuous", "dirichlet")
-HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2")
+HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2", "rl_all")
 
 
 def _is_seq_mode(all_args):
@@ -173,7 +173,7 @@ def main(args):
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
         raise ValueError(
             "--use_mappo_for_link_selection is supported only with "
-            "--link_selection_mode rl_topk (legacy alias: rl_top2)."
+            "--link_selection_mode rl_topk, rl_top2, or rl_all."
         )
 
     if uses_hier_runner:

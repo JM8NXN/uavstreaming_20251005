@@ -248,6 +248,17 @@ def test_one_step_hier_runner_smoke(tmp_path, use_link_mappo):
         envs.close()
 
 
+def test_rl_all_assigns_link_role_and_all_link_action_space(tmp_path):
+    runner, envs = _make_runner(tmp_path, link_selection_mode="rl_all")
+    try:
+        assert runner.policy[runner.link_agent_ids[0]].actor._use_all_link_scorer is True
+        assert envs.action_space[0].n == runner.n_uavs
+        link_obs = runner.warmup()
+        assert link_obs.shape[-1] == runner.n_uavs * 5
+    finally:
+        envs.close()
+
+
 def test_dirichlet_allocator_uses_specialized_policy_head(tmp_path):
     runner, envs = _make_runner(
         tmp_path,

@@ -11,7 +11,7 @@ from tensorboardX import SummaryWriter
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 from onpolicy.utils.util import update_linear_schedule
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all"))
 
 def _t2n(x):
     return x.detach().cpu().numpy()

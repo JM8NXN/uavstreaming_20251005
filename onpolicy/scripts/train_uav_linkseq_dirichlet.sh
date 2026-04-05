@@ -3,15 +3,15 @@
 
 set -eu
 
-env="uavstream110"
+env="uavstream111"
 movement_mode="ts"
 algo="rmappo"
 time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
-link_selection_mode="rl_topk"
+link_selection_mode="rl_all"
 link_candidate_count=4
-exp="rl-link-top${link_candidate_count}-split-dirichlet-lr-change"
+exp="rl-link-all-split-dirichlet-lr-change"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
@@ -55,11 +55,9 @@ for move in ${movement_mode}; do
                                 --use_linear_lr_decay \
                                 --lr 1.5e-4 --critic_lr 1.0e-4 \
                                 --ppo_epoch 4 --num_mini_batch 4 \
-                                --clip_param 0.3 \
+                                --clip_param 0.2 \
                                 --max_grad_norm 5.0 \
-                                --use_linear_entropy_decay \
-                                --entropy_coef_start 0.05 \
-                                --entropy_coef_end 0.01 \
+                                --entropy_coef 0.01 \
                                 --actor_layer_N 2 \
                                 --critic_layer_N 2 \
                                 --use_eval \
@@ -72,6 +70,7 @@ for move in ${movement_mode}; do
                                 --stall_penalty "${stall_penalty}" \
                                 --uav_speed_mps 5.0 \
                                 --total_bandwidth "${bandwidth}" \
+                                --use_statistical_reliability_obs \
                                 --uav_tx_psd_mw_per_mhz 5.0
                         done
                     done
