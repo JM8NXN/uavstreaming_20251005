@@ -482,14 +482,24 @@ def get_config():
         choices=["split", "no_split"],
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
-        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all"],
-        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer.")
+        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn"],
+        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options.")
     parser.add_argument("--link_candidate_count", type=int, default=2,
         help="Number of relay candidates exposed to the hierarchical link-selection policy.")
     parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
         help="Enable a centralized critic only for the rl_topk link-selection stage while keeping allocator/QP critics decentralized.")
+    parser.add_argument("--link_attention_heads", type=int, default=4,
+        help="Number of attention heads used by rl_all_crossattn link scorer.")
+    parser.add_argument("--link_attention_layers", type=int, default=1,
+        help="Number of cross-attention refinement layers used by rl_all_crossattn.")
+    parser.add_argument("--link_attention_ffn_mult", type=int, default=2,
+        help="Expansion multiplier for the rl_all_crossattn feed-forward block width.")
+    parser.add_argument("--link_attention_dropout", type=float, default=0.0,
+        help="Dropout applied inside the rl_all_crossattn cross-attention scorer.")
     parser.add_argument("--use_statistical_reliability_obs", action="store_true", default=False,
         help="Expose observable channel reliability features such as measured LoS flags, predicted NLoS probabilities, and throughput uncertainty in hierarchical link/QP observations.")
+    parser.add_argument("--disable_reliability_std_obs", action="store_true", default=False,
+        help="When statistical reliability observations are enabled, omit the predicted throughput/capacity standard deviation feature while keeping LoS-related reliability signals.")
     parser.add_argument("--alpha_min", type=float, default=1.0,
         help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
     parser.add_argument("--alpha_bins", type=int, default=21,

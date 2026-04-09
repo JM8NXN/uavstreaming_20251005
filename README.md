@@ -187,3 +187,5 @@ These tests cover:
 - top-k relay candidate ordering and padding in the scheduler
 - hierarchical link-environment stage ordering
 - reward consistency between link, allocator, and QP stages
+
+For the current proposal-method direction and comparison intent shared with Codex, see [AGENTS.md](AGENTS.md).

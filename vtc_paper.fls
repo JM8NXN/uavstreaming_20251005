@@ -1,0 +1,6 @@
+PWD /home/iimura/uavstreaming
+INPUT /home/iimura/texlive/2025/texmf.cnf
+INPUT /home/iimura/texlive/2025/texmf-dist/web2c/texmf.cnf
+INPUT /home/iimura/texlive/2025/texmf-var/web2c/pdftex/pdflatex.fmt
+INPUT vtc_paper.tex
+OUTPUT vtc_paper.log

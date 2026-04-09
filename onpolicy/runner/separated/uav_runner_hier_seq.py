@@ -7,7 +7,7 @@ from argparse import Namespace
 from onpolicy.runner.separated.base_runner import Runner
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn"))
 
 
 def _t2n(x):

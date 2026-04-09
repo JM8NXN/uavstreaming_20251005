@@ -1,0 +1,9 @@
+# Fdb version 4
+["pdflatex"] 0 "vtc_paper.tex" "vtc_paper.pdf" "vtc_paper" 0 -1
+  "vtc_paper.aux" 0 -1 0 "pdflatex"
+  "vtc_paper.tex" 0 -1 0 ""
+  (generated)
+  "vtc_paper.aux"
+  "vtc_paper.log"
+  "vtc_paper.pdf"
+  (rewritten before read)

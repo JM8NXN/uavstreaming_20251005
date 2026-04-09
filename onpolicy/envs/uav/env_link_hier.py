@@ -12,7 +12,8 @@ _GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(5)
 _GH_SQRT_TWO = np.sqrt(2.0)
 _GH_INV_SQRT_PI = 1.0 / np.sqrt(np.pi)
 _GH_INV_PI = 1.0 / np.pi
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn"))
+_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn"))
 
 
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
@@ -50,8 +51,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             owner=self.__class__.__name__,
         )
 
-        self.use_link_stage = getattr(args, "link_selection_mode", "greedy_best") in _HIER_LINK_SELECTION_MODES
-        self.use_all_link_scoring = getattr(args, "link_selection_mode", "greedy_best") == "rl_all"
+        link_selection_mode = getattr(args, "link_selection_mode", "greedy_best")
+        self.use_link_stage = link_selection_mode in _HIER_LINK_SELECTION_MODES
+        self.use_all_link_scoring = link_selection_mode in _ALL_LINK_SCORING_MODES
         self.n_link_agents = self.n_uavs if self.use_link_stage else 0
         self.time_allocation_mode = args.time_allocation_mode
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES
@@ -62,6 +64,10 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         )
         self.use_statistical_reliability_obs = (
             self.use_residual_allocator or requested_statistical_reliability_obs
+        )
+        self.use_reliability_std_obs = (
+            self.use_statistical_reliability_obs
+            and (not bool(getattr(args, "disable_reliability_std_obs", False)))
         )
         self.use_selected_geometry_obs = self.use_residual_allocator or self.use_dirichlet_allocator
         self.n_allocator_agents = 1 if self.use_allocator_stage else 0
@@ -78,16 +84,25 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._qp_action_space = list(self.action_space)
         self._qp_obs_dim = int(self._qp_observation_space[0].shape[0])
         if self.use_statistical_reliability_obs:
-            self._qp_obs_dim += 3 if self.obs_mode == "full" else 4
+            reliability_qp_dim = 2 if not self.use_reliability_std_obs else 3
+            self._qp_obs_dim += reliability_qp_dim if self.obs_mode == "full" else (reliability_qp_dim + 1)
             self._qp_observation_space = [self._make_box_obs_space(self._qp_obs_dim) for _ in range(self.n_qp_agents)]
             self._qp_share_observation_space = [self._make_box_obs_space(self._qp_obs_dim) for _ in range(self.n_qp_agents)]
 
-        self.link_feature_dim = 8 if self.use_statistical_reliability_obs else 5
+        self.link_feature_dim = 5
+        if self.use_statistical_reliability_obs:
+            self.link_feature_dim += 2
+            if self.use_reliability_std_obs:
+                self.link_feature_dim += 1
         self.n_link_options = self.n_uavs if self.use_all_link_scoring else (self.n_link_candidates + 1)
         if self.use_all_link_scoring:
             self.link_obs_dim = self.n_link_options * self.link_feature_dim
         else:
-            self.link_obs_dim = (6 + 7 * self.n_link_candidates) if self.use_statistical_reliability_obs else (3 + 4 * self.n_link_candidates)
+            if self.use_statistical_reliability_obs:
+                extra_per_option = 2 + (1 if self.use_reliability_std_obs else 0)
+                self.link_obs_dim = (3 + extra_per_option) + (4 + extra_per_option) * self.n_link_candidates
+            else:
+                self.link_obs_dim = 3 + 4 * self.n_link_candidates
         link_obs_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
@@ -120,7 +135,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_allocator_l1_hits = np.zeros(len(self._ALLOCATOR_L1_THRESHOLDS), dtype=np.int64)
 
         if self.use_statistical_reliability_obs:
-            alloc_obs_dim = 12 * self.n_uavs
+            alloc_obs_dim = (11 if not self.use_reliability_std_obs else 12) * self.n_uavs
         elif self.use_selected_geometry_obs:
             alloc_obs_dim = 9 * self.n_uavs
         else:
@@ -728,9 +743,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                     [
                         self.link_option_current_los_flag,
                         self.link_option_pred_nlos_prob,
-                        self.link_option_pred_std / self.scale_transmission_rate,
                     ]
                 )
+                if self.use_reliability_std_obs:
+                    feature_planes.append(
+                        self.link_option_pred_std / self.scale_transmission_rate
+                    )
             return np.stack(feature_planes, axis=-1).reshape(self.n_uavs, -1).astype(np.float32, copy=False)
 
         relay_idx = np.asarray(self.relay_candidates, dtype=np.int64)
@@ -751,9 +769,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 [
                     self.link_option_current_los_flag,
                     self.link_option_pred_nlos_prob,
-                    self.link_option_pred_std / self.scale_transmission_rate,
                 ]
             )
+            if self.use_reliability_std_obs:
+                components.append(
+                    self.link_option_pred_std / self.scale_transmission_rate
+                )
         return np.concatenate(components, axis=1).astype(np.float32, copy=False)
 
     def _get_allocator_obs(self):
@@ -786,9 +807,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 [
                     self.selected_link_current_los_flag,
                     self.selected_link_pred_nlos_prob,
-                    self.selected_link_pred_std / self.scale_transmission_rate,
                 ]
             )
+            if self.use_reliability_std_obs:
+                components.append(
+                    self.selected_link_pred_std / self.scale_transmission_rate
+                )
         return np.concatenate([np.asarray(x, dtype=np.float32).reshape(-1) for x in components], axis=0)
 
     def _reset_link_stage(self, seed=None):
@@ -939,11 +963,15 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             obs.append(float(self.relay_actions[agent_number]))
         obs.extend(
             [
-                float(self._get_selected_throughput_std()[agent_number] / self.scale_transmission_rate),
                 float(self.selected_link_current_los_flag[agent_number]),
                 float(self.selected_link_pred_nlos_prob[agent_number]),
             ]
         )
+        if self.use_reliability_std_obs:
+            obs.insert(
+                len(obs) - 2,
+                float(self._get_selected_throughput_std()[agent_number] / self.scale_transmission_rate),
+            )
         return obs
 
     def _get_qp_obs(self):

@@ -3,7 +3,7 @@
 
 set -eu
 
-env="uavstream111"
+env="uavstream112"
 movement_mode="ts"
 algo="rmappo"
 time_allocation_mode="dirichlet"

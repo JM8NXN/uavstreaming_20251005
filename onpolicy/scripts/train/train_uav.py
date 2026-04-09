@@ -58,7 +58,7 @@ SEQ_SUPPORTED_ALGOS = (
     "sac_discrete",
 )
 HIER_ALLOCATOR_MODES = ("residual_continuous", "dirichlet")
-HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2", "rl_all")
+HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn")
 
 
 def _is_seq_mode(all_args):
@@ -173,7 +173,7 @@ def main(args):
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
         raise ValueError(
             "--use_mappo_for_link_selection is supported only with "
-            "--link_selection_mode rl_topk, rl_top2, or rl_all."
+            "--link_selection_mode rl_topk, rl_top2, rl_all, or rl_all_crossattn."
         )
 
     if uses_hier_runner:
@@ -331,6 +331,7 @@ def main(args):
                          ),
                          dir=str(run_dir),
                          job_type=job_type,
+                         settings=wandb.Settings(console="off"),
                          reinit=True)
                          
     else:
