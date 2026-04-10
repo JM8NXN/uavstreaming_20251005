@@ -12,8 +12,8 @@ _GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(5)
 _GH_SQRT_TWO = np.sqrt(2.0)
 _GH_INV_SQRT_PI = 1.0 / np.sqrt(np.pi)
 _GH_INV_PI = 1.0 / np.pi
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn"))
-_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal"))
+_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn", "rl_all_temporal"))
 
 
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
@@ -54,6 +54,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         link_selection_mode = getattr(args, "link_selection_mode", "greedy_best")
         self.use_link_stage = link_selection_mode in _HIER_LINK_SELECTION_MODES
         self.use_all_link_scoring = link_selection_mode in _ALL_LINK_SCORING_MODES
+        self.use_temporal_link_history = link_selection_mode == "rl_all_temporal"
+        self.link_temporal_history_len = max(1, int(getattr(args, "link_temporal_history_len", 4)))
         self.n_link_agents = self.n_uavs if self.use_link_stage else 0
         self.time_allocation_mode = args.time_allocation_mode
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES
@@ -65,10 +67,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.use_statistical_reliability_obs = (
             self.use_residual_allocator or requested_statistical_reliability_obs
         )
-        self.use_reliability_std_obs = (
-            self.use_statistical_reliability_obs
-            and (not bool(getattr(args, "disable_reliability_std_obs", False)))
-        )
+        self.use_reliability_std_obs = False
         self.use_selected_geometry_obs = self.use_residual_allocator or self.use_dirichlet_allocator
         self.n_allocator_agents = 1 if self.use_allocator_stage else 0
         self.n_qp_agents = self.n_uavs
@@ -103,6 +102,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 self.link_obs_dim = (3 + extra_per_option) + (4 + extra_per_option) * self.n_link_candidates
             else:
                 self.link_obs_dim = 3 + 4 * self.n_link_candidates
+        self.link_obs_single_step_dim = int(self.link_obs_dim)
+        if self.use_temporal_link_history:
+            self.link_obs_dim = self.link_obs_single_step_dim * self.link_temporal_history_len
         link_obs_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
@@ -189,6 +191,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._all_link_direct_indicator = (
             np.eye(self.n_link_options, dtype=np.float64) if self.use_all_link_scoring else None
         )
+        self.link_obs_history = None
+        if self.use_temporal_link_history:
+            self.link_obs_history = np.zeros(
+                (self.n_uavs, self.link_temporal_history_len, self.link_obs_single_step_dim),
+                dtype=np.float32,
+            )
 
         self._await_link_stage = False
         self._await_alloc_stage = False
@@ -429,36 +437,51 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         current_nlos_prob = self._compute_current_nlos_probability_matrix()
         # Observable LoS feature uses the previous-step measured state, not the current hidden state.
         prev_los_flag = getattr(self, "los_state_p2u_prev", self.los_state_p2u).astype(np.float64)
-        direct_std = self._compute_direct_capacity_std_vector(np.diag(current_nlos_prob))
-        relay_std = self._compute_relay_capacity_std_matrix(current_nlos_prob)
+        if self.use_all_link_scoring:
+            if self.relay_enabled:
+                np.copyto(self.link_option_current_los_flag, prev_los_flag.T)
+                np.copyto(self.link_option_pred_nlos_prob, current_nlos_prob.T)
+                self.link_option_is_relay.fill(1.0)
+                self.link_option_is_relay[self._uav_indices, self._uav_indices] = 0.0
+            else:
+                self.link_option_current_los_flag[:] = np.diag(prev_los_flag)[:, None]
+                self.link_option_pred_nlos_prob[:] = np.diag(current_nlos_prob)[:, None]
+
+            if self.use_reliability_std_obs:
+                direct_std = self._compute_direct_capacity_std_vector(np.diag(current_nlos_prob))
+                relay_std = self._compute_relay_capacity_std_matrix(current_nlos_prob)
+                np.copyto(self.link_option_pred_std, relay_std)
+                self.link_option_pred_std[self._uav_indices, self._uav_indices] = direct_std
+            return
+
+        direct_std = (
+            self._compute_direct_capacity_std_vector(np.diag(current_nlos_prob))
+            if self.use_reliability_std_obs
+            else None
+        )
+        relay_std = (
+            self._compute_relay_capacity_std_matrix(current_nlos_prob)
+            if self.use_reliability_std_obs
+            else None
+        )
 
         for flow_idx in range(self.n_uavs):
-            if self.use_all_link_scoring:
-                for link_idx in range(self.n_link_options):
-                    if link_idx == flow_idx or not self.relay_enabled:
-                        self.link_option_current_los_flag[flow_idx, link_idx] = prev_los_flag[flow_idx, flow_idx]
-                        self.link_option_pred_nlos_prob[flow_idx, link_idx] = current_nlos_prob[flow_idx, flow_idx]
-                        self.link_option_pred_std[flow_idx, link_idx] = direct_std[flow_idx]
-                        continue
-                    self.link_option_is_relay[flow_idx, link_idx] = 1.0
-                    self.link_option_current_los_flag[flow_idx, link_idx] = prev_los_flag[link_idx, flow_idx]
-                    self.link_option_pred_nlos_prob[flow_idx, link_idx] = current_nlos_prob[link_idx, flow_idx]
-                    self.link_option_pred_std[flow_idx, link_idx] = relay_std[flow_idx, link_idx]
-                continue
-
             self.link_option_current_los_flag[flow_idx, 0] = prev_los_flag[flow_idx, flow_idx]
             self.link_option_pred_nlos_prob[flow_idx, 0] = current_nlos_prob[flow_idx, flow_idx]
-            self.link_option_pred_std[flow_idx, 0] = direct_std[flow_idx]
+            if self.use_reliability_std_obs:
+                self.link_option_pred_std[flow_idx, 0] = direct_std[flow_idx]
             for cand_slot, relay_idx in enumerate(self.relay_candidates[flow_idx], start=1):
                 if relay_idx == flow_idx or not self.relay_enabled:
                     self.link_option_current_los_flag[flow_idx, cand_slot] = prev_los_flag[flow_idx, flow_idx]
                     self.link_option_pred_nlos_prob[flow_idx, cand_slot] = current_nlos_prob[flow_idx, flow_idx]
-                    self.link_option_pred_std[flow_idx, cand_slot] = direct_std[flow_idx]
+                    if self.use_reliability_std_obs:
+                        self.link_option_pred_std[flow_idx, cand_slot] = direct_std[flow_idx]
                     continue
                 self.link_option_is_relay[flow_idx, cand_slot] = 1.0
                 self.link_option_current_los_flag[flow_idx, cand_slot] = prev_los_flag[relay_idx, flow_idx]
                 self.link_option_pred_nlos_prob[flow_idx, cand_slot] = current_nlos_prob[relay_idx, flow_idx]
-                self.link_option_pred_std[flow_idx, cand_slot] = relay_std[flow_idx, relay_idx]
+                if self.use_reliability_std_obs:
+                    self.link_option_pred_std[flow_idx, cand_slot] = relay_std[flow_idx, relay_idx]
 
     def _update_selected_reliability_features(self):
         selected_slots = np.clip(self.selected_link_idx, 0, self.n_link_options - 1).astype(np.int64)
@@ -712,7 +735,38 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
     def _get_link_obs_agent(self, agent_number):
         return self._get_link_obs()[agent_number]
 
-    def _get_link_obs(self):
+    def _initialize_link_obs_history(self, current_link_obs):
+        if not self.use_temporal_link_history:
+            return
+        current_link_obs = np.asarray(current_link_obs, dtype=np.float32)
+        if current_link_obs.shape != (self.n_uavs, self.link_obs_single_step_dim):
+            raise RuntimeError(
+                f"Expected current link obs shape {(self.n_uavs, self.link_obs_single_step_dim)}, "
+                f"got {current_link_obs.shape}."
+            )
+        self.link_obs_history[:] = current_link_obs[:, None, :]
+
+    def _push_link_obs_history(self, current_link_obs):
+        if not self.use_temporal_link_history:
+            return
+        current_link_obs = np.asarray(current_link_obs, dtype=np.float32)
+        if current_link_obs.shape != (self.n_uavs, self.link_obs_single_step_dim):
+            raise RuntimeError(
+                f"Expected current link obs shape {(self.n_uavs, self.link_obs_single_step_dim)}, "
+                f"got {current_link_obs.shape}."
+            )
+        self.link_obs_history[:, :-1, :] = self.link_obs_history[:, 1:, :]
+        self.link_obs_history[:, -1, :] = current_link_obs
+
+    def _format_link_obs_for_policy(self, current_link_obs):
+        current_link_obs = np.asarray(current_link_obs, dtype=np.float32)
+        if not self.use_temporal_link_history:
+            return current_link_obs
+        if self.link_obs_history is None:
+            raise RuntimeError("Temporal link history is not initialized.")
+        return self.link_obs_history.reshape(self.n_uavs, -1).astype(np.float32, copy=False)
+
+    def _get_link_obs_current(self):
         p2u = np.asarray(self.p2u_distance, dtype=np.float64) / self.scale_distance
         angles = np.asarray(self.angles_deg, dtype=np.float64) / self.scale_degree
         link_option_pred = np.asarray(self.link_option_pred, dtype=np.float64) / self.scale_transmission_rate
@@ -777,6 +831,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 )
         return np.concatenate(components, axis=1).astype(np.float32, copy=False)
 
+    def _get_link_obs(self):
+        return self._format_link_obs_for_policy(self._get_link_obs_current())
+
     def _get_allocator_obs(self):
         components = [
             self.selected_link_pred / self.scale_transmission_rate,
@@ -819,7 +876,11 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._reset_episode_state(seed=seed)
         self._reset_hierarchical_stage_stats()
         self._refresh_link_options()
-        return self._get_link_obs()
+        current_link_obs = self._get_link_obs_current()
+        if self.use_temporal_link_history:
+            self._initialize_link_obs_history(current_link_obs)
+            return self._format_link_obs_for_policy(current_link_obs)
+        return current_link_obs
 
     def _apply_greedy_link_stage(self):
         self.selected_link_idx[:] = self.greedy_link_idx
@@ -931,7 +992,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._advance_channel_state()
         self._refresh_link_options()
         if self.use_link_stage:
-            next_stage_obs = self._get_link_obs()
+            if self.use_temporal_link_history:
+                next_link_obs = self._get_link_obs_current()
+                self._push_link_obs_history(next_link_obs)
+                next_stage_obs = self._format_link_obs_for_policy(next_link_obs)
+            else:
+                next_stage_obs = self._get_link_obs()
             self._await_link_stage = True
             self._await_alloc_stage = False
             self._await_qp_stage = False

@@ -352,6 +352,206 @@ class CrossAttentionLinkScorerActor(nn.Module):
         return action_log_probs, dist_entropy
 
 
+class _LinkTemporalSelfAttentionBlock(nn.Module):
+    """Self-attention block over the temporal history of a single link."""
+
+    def __init__(self, hidden_size, n_heads, ffn_mult, dropout, use_orthogonal, use_relu):
+        super(_LinkTemporalSelfAttentionBlock, self).__init__()
+        if hidden_size % n_heads != 0:
+            raise ValueError(
+                f"hidden_size {hidden_size} must be divisible by link_temporal_heads {n_heads}."
+            )
+
+        self.hidden_size = int(hidden_size)
+        self.n_heads = int(n_heads)
+        self.head_dim = self.hidden_size // self.n_heads
+        self.scale = 1.0 / math.sqrt(float(self.head_dim))
+        self.dropout = nn.Dropout(float(dropout))
+        self.norm1 = nn.LayerNorm(self.hidden_size)
+        self.norm2 = nn.LayerNorm(self.hidden_size)
+
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][use_orthogonal]
+        gain = nn.init.calculate_gain(["tanh", "relu"][use_relu])
+        active_func = [nn.Tanh(), nn.ReLU()][use_relu]
+        ffn_hidden = max(int(hidden_size * ffn_mult), self.hidden_size)
+
+        def init_hidden_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=gain)
+
+        self.query_proj = init_hidden_(nn.Linear(self.hidden_size, self.hidden_size))
+        self.key_proj = init_hidden_(nn.Linear(self.hidden_size, self.hidden_size))
+        self.value_proj = init_hidden_(nn.Linear(self.hidden_size, self.hidden_size))
+        self.out_proj = init_hidden_(nn.Linear(self.hidden_size, self.hidden_size))
+        self.ffn = nn.Sequential(
+            init_hidden_(nn.Linear(self.hidden_size, ffn_hidden)),
+            active_func,
+            nn.Dropout(float(dropout)),
+            init_hidden_(nn.Linear(ffn_hidden, self.hidden_size)),
+        )
+
+    def forward(self, x):
+        batch_size, seq_len = x.shape[:2]
+        query = self.query_proj(x).view(batch_size, seq_len, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
+        keys = self.key_proj(x).view(batch_size, seq_len, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
+        values = self.value_proj(x).view(batch_size, seq_len, self.n_heads, self.head_dim).permute(0, 2, 1, 3)
+
+        scores = torch.matmul(query, keys.transpose(-2, -1)) * self.scale
+        attn = torch.softmax(scores, dim=-1)
+        attn = self.dropout(attn)
+        context = torch.matmul(attn, values).permute(0, 2, 1, 3).contiguous().view(batch_size, seq_len, self.hidden_size)
+        context = self.out_proj(context)
+        attn_residual = self.norm1(x + self.dropout(context))
+        return self.norm2(attn_residual + self.dropout(self.ffn(attn_residual)))
+
+
+class TemporalLinkScorerActor(nn.Module):
+    """Temporal transformer scorer over a short history of link observations."""
+
+    def __init__(self, args, obs_space, action_space, device=torch.device("cpu")):
+        super(TemporalLinkScorerActor, self).__init__()
+        self.hidden_size = args.hidden_size
+        self._gain = args.gain
+        self._use_orthogonal = args.use_orthogonal
+        self._use_feature_normalization = args.use_feature_normalization
+        self._use_policy_active_masks = args.use_policy_active_masks
+        self.link_temporal_history_len = int(getattr(args, "link_temporal_history_len", 4))
+        self.link_temporal_heads = int(getattr(args, "link_temporal_heads", 4))
+        self.link_temporal_layers = int(getattr(args, "link_temporal_layers", 1))
+        self.link_temporal_ffn_mult = int(getattr(args, "link_temporal_ffn_mult", 2))
+        self.link_temporal_dropout = float(getattr(args, "link_temporal_dropout", 0.0))
+        self.tpdv = dict(dtype=torch.float32, device=device)
+
+        if self.link_temporal_history_len <= 0:
+            raise ValueError("--link_temporal_history_len must be >= 1.")
+        if self.link_temporal_heads <= 0:
+            raise ValueError("--link_temporal_heads must be >= 1.")
+        if self.link_temporal_layers <= 0:
+            raise ValueError("--link_temporal_layers must be >= 1.")
+        if self.link_temporal_ffn_mult <= 0:
+            raise ValueError("--link_temporal_ffn_mult must be >= 1.")
+
+        obs_shape = get_shape_from_obs_space(obs_space)
+        if len(obs_shape) != 1:
+            raise ValueError("TemporalLinkScorerActor expects a flat Box observation space.")
+
+        self.n_links = int(action_space.n)
+        obs_dim = int(obs_shape[0])
+        if obs_dim % self.link_temporal_history_len != 0:
+            raise ValueError(
+                f"rl_all_temporal observation dim {obs_dim} is not divisible by history length {self.link_temporal_history_len}."
+            )
+        self.link_obs_single_step_dim = obs_dim // self.link_temporal_history_len
+        if self.link_obs_single_step_dim % self.n_links != 0:
+            raise ValueError(
+                f"rl_all_temporal single-step observation dim {self.link_obs_single_step_dim} is not divisible by number of links {self.n_links}."
+            )
+        self.link_feature_dim = self.link_obs_single_step_dim // self.n_links
+
+        if self._use_feature_normalization:
+            self.feature_norm = nn.LayerNorm(self.link_feature_dim)
+
+        self.encoder = MLPLayer(
+            self.link_feature_dim,
+            self.hidden_size,
+            args.actor_layer_N,
+            self._use_orthogonal,
+            args.use_ReLU,
+        )
+
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][self._use_orthogonal]
+        hidden_gain = nn.init.calculate_gain(["tanh", "relu"][args.use_ReLU])
+
+        def init_hidden_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=hidden_gain)
+
+        def init_output_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=self._gain)
+
+        self.temporal_pos_embedding = nn.Parameter(
+            torch.zeros(1, self.link_temporal_history_len, self.hidden_size)
+        )
+        nn.init.normal_(self.temporal_pos_embedding, mean=0.0, std=0.02)
+        self.temporal_blocks = nn.ModuleList(
+            [
+                _LinkTemporalSelfAttentionBlock(
+                    self.hidden_size,
+                    self.link_temporal_heads,
+                    self.link_temporal_ffn_mult,
+                    self.link_temporal_dropout,
+                    self._use_orthogonal,
+                    args.use_ReLU,
+                )
+                for _ in range(self.link_temporal_layers)
+            ]
+        )
+        self.scorer = init_output_(nn.Linear(self.hidden_size, 1))
+        self.to(device)
+
+    def _compute_logits(self, obs, rnn_states, masks, available_actions=None):
+        obs = check(obs).to(**self.tpdv)
+        rnn_states = check(rnn_states).to(**self.tpdv)
+        _ = check(masks).to(**self.tpdv)
+        if available_actions is not None:
+            available_actions = check(available_actions).to(**self.tpdv)
+
+        batch_size = obs.shape[0]
+        link_obs = obs.view(
+            batch_size,
+            self.link_temporal_history_len,
+            self.n_links,
+            self.link_feature_dim,
+        )
+        if self._use_feature_normalization:
+            link_obs = self.feature_norm(link_obs)
+
+        link_embed = self.encoder(
+            link_obs.reshape(batch_size * self.link_temporal_history_len * self.n_links, self.link_feature_dim)
+        )
+        link_embed = link_embed.view(
+            batch_size,
+            self.link_temporal_history_len,
+            self.n_links,
+            self.hidden_size,
+        )
+        link_embed = link_embed.permute(0, 2, 1, 3).reshape(
+            batch_size * self.n_links,
+            self.link_temporal_history_len,
+            self.hidden_size,
+        )
+        link_embed = link_embed + self.temporal_pos_embedding
+
+        for block in self.temporal_blocks:
+            link_embed = block(link_embed)
+
+        temporal_link_embed = link_embed[:, -1, :].view(batch_size, self.n_links, self.hidden_size)
+        logits = self.scorer(temporal_link_embed).squeeze(-1)
+
+        if available_actions is not None:
+            logits = logits.masked_fill(available_actions == 0, -1.0e10)
+        return logits, rnn_states
+
+    def forward(self, obs, rnn_states, masks, available_actions=None, deterministic=False):
+        logits, rnn_states = self._compute_logits(obs, rnn_states, masks, available_actions)
+        action_logits = FixedCategorical(logits=logits)
+        actions = action_logits.mode() if deterministic else action_logits.sample()
+        action_log_probs = action_logits.log_probs(actions)
+        return actions, action_log_probs, rnn_states
+
+    def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
+        logits, _ = self._compute_logits(obs, rnn_states, masks, available_actions)
+        action = check(action).to(**self.tpdv)
+        if active_masks is not None:
+            active_masks = check(active_masks).to(**self.tpdv)
+
+        action_logits = FixedCategorical(logits=logits)
+        action_log_probs = action_logits.log_probs(action)
+        if active_masks is not None:
+            dist_entropy = (action_logits.entropy() * active_masks.squeeze(-1)).sum() / active_masks.sum()
+        else:
+            dist_entropy = action_logits.entropy().mean()
+        return action_log_probs, dist_entropy
+
+
 class R_Actor(nn.Module):
     """
     Actor network class for MAPPO. Outputs actions given observations.
@@ -373,12 +573,14 @@ class R_Actor(nn.Module):
         self.tpdv = dict(dtype=torch.float32, device=device)
         self._use_all_link_scorer = (
             getattr(args, "agent_role", "") == "link"
-            and getattr(args, "link_selection_mode", "") in ("rl_all", "rl_all_crossattn")
+            and getattr(args, "link_selection_mode", "") in ("rl_all", "rl_all_crossattn", "rl_all_temporal")
         )
 
         if self._use_all_link_scorer:
             if getattr(args, "link_selection_mode", "") == "rl_all_crossattn":
                 self.link_actor = CrossAttentionLinkScorerActor(args, obs_space, action_space, device=device)
+            elif getattr(args, "link_selection_mode", "") == "rl_all_temporal":
+                self.link_actor = TemporalLinkScorerActor(args, obs_space, action_space, device=device)
             else:
                 self.link_actor = AllLinkScorerActor(args, obs_space, action_space, device=device)
             self.to(device)

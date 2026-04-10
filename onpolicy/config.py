@@ -482,8 +482,8 @@ def get_config():
         choices=["split", "no_split"],
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
-        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn"],
-        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options.")
+        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal"],
+        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options; rl_all_temporal augments rl_all with temporal attention over recent link observations.")
     parser.add_argument("--link_candidate_count", type=int, default=2,
         help="Number of relay candidates exposed to the hierarchical link-selection policy.")
     parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
@@ -496,10 +496,20 @@ def get_config():
         help="Expansion multiplier for the rl_all_crossattn feed-forward block width.")
     parser.add_argument("--link_attention_dropout", type=float, default=0.0,
         help="Dropout applied inside the rl_all_crossattn cross-attention scorer.")
+    parser.add_argument("--link_temporal_history_len", type=int, default=2,
+        help="Number of recent link observations exposed to rl_all_temporal.")
+    parser.add_argument("--link_temporal_heads", type=int, default=1,
+        help="Number of attention heads used by rl_all_temporal link scorer.")
+    parser.add_argument("--link_temporal_layers", type=int, default=1,
+        help="Number of temporal self-attention blocks used by rl_all_temporal.")
+    parser.add_argument("--link_temporal_ffn_mult", type=int, default=1,
+        help="Expansion multiplier for the rl_all_temporal feed-forward block width.")
+    parser.add_argument("--link_temporal_dropout", type=float, default=0.0,
+        help="Dropout applied inside the rl_all_temporal temporal attention scorer.")
     parser.add_argument("--use_statistical_reliability_obs", action="store_true", default=False,
-        help="Expose observable channel reliability features such as measured LoS flags, predicted NLoS probabilities, and throughput uncertainty in hierarchical link/QP observations.")
+        help="Expose observable channel reliability features such as measured LoS flags and predicted NLoS probabilities in hierarchical link/QP observations.")
     parser.add_argument("--disable_reliability_std_obs", action="store_true", default=False,
-        help="When statistical reliability observations are enabled, omit the predicted throughput/capacity standard deviation feature while keeping LoS-related reliability signals.")
+        help="Deprecated compatibility flag; throughput/capacity standard deviation reliability features are always omitted.")
     parser.add_argument("--alpha_min", type=float, default=1.0,
         help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
     parser.add_argument("--alpha_bins", type=int, default=21,
