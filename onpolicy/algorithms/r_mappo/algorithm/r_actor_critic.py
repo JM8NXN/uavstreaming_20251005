@@ -352,11 +352,11 @@ class CrossAttentionLinkScorerActor(nn.Module):
         return action_log_probs, dist_entropy
 
 
-class _LinkTemporalSelfAttentionBlock(nn.Module):
-    """Self-attention block over the temporal history of a single link."""
+class _TokenSelfAttentionBlock(nn.Module):
+    """Self-attention block over a short token sequence."""
 
     def __init__(self, hidden_size, n_heads, ffn_mult, dropout, use_orthogonal, use_relu):
-        super(_LinkTemporalSelfAttentionBlock, self).__init__()
+        super(_TokenSelfAttentionBlock, self).__init__()
         if hidden_size % n_heads != 0:
             raise ValueError(
                 f"hidden_size {hidden_size} must be divisible by link_temporal_heads {n_heads}."
@@ -402,6 +402,158 @@ class _LinkTemporalSelfAttentionBlock(nn.Module):
         context = self.out_proj(context)
         attn_residual = self.norm1(x + self.dropout(context))
         return self.norm2(attn_residual + self.dropout(self.ffn(attn_residual)))
+
+
+class FeatureTokenLinkScorerActor(nn.Module):
+    """Transformer scorer that treats each scalar link feature as one token."""
+
+    def __init__(self, args, obs_space, action_space, device=torch.device("cpu")):
+        super(FeatureTokenLinkScorerActor, self).__init__()
+        self.hidden_size = args.hidden_size
+        self._gain = args.gain
+        self._use_orthogonal = args.use_orthogonal
+        self._use_feature_normalization = args.use_feature_normalization
+        self._use_policy_active_masks = args.use_policy_active_masks
+        self._use_naive_recurrent_policy = args.use_naive_recurrent_policy
+        self._use_recurrent_policy = args.use_recurrent_policy
+        self._recurrent_N = args.recurrent_N
+        self.n_feature_heads = int(getattr(args, "link_feature_heads", 1))
+        self.n_feature_layers = int(getattr(args, "link_feature_layers", 1))
+        self.feature_ffn_mult = int(getattr(args, "link_feature_ffn_mult", 1))
+        self.feature_dropout = float(getattr(args, "link_feature_dropout", 0.0))
+        self.tpdv = dict(dtype=torch.float32, device=device)
+
+        if self.n_feature_heads <= 0:
+            raise ValueError("--link_feature_heads must be >= 1.")
+        if self.n_feature_layers <= 0:
+            raise ValueError("--link_feature_layers must be >= 1.")
+        if self.feature_ffn_mult <= 0:
+            raise ValueError("--link_feature_ffn_mult must be >= 1.")
+
+        obs_shape = get_shape_from_obs_space(obs_space)
+        if len(obs_shape) != 1:
+            raise ValueError("FeatureTokenLinkScorerActor expects a flat Box observation space.")
+
+        self.n_links = int(action_space.n)
+        obs_dim = int(obs_shape[0])
+        if obs_dim % self.n_links != 0:
+            raise ValueError(
+                f"rl_all_featureattn observation dim {obs_dim} is not divisible by number of links {self.n_links}."
+            )
+        self.link_feature_dim = obs_dim // self.n_links
+
+        if self._use_feature_normalization:
+            self.feature_norm = nn.LayerNorm(self.link_feature_dim)
+
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][self._use_orthogonal]
+        hidden_gain = nn.init.calculate_gain(["tanh", "relu"][args.use_ReLU])
+
+        def init_hidden_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=hidden_gain)
+
+        def init_output_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=self._gain)
+
+        self.value_encoder = nn.Sequential(
+            init_hidden_(nn.Linear(1, self.hidden_size)),
+            nn.LayerNorm(self.hidden_size),
+        )
+        self.feature_pos_embedding = nn.Parameter(
+            torch.zeros(1, self.link_feature_dim + 1, self.hidden_size)
+        )
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, self.hidden_size))
+        nn.init.normal_(self.feature_pos_embedding, mean=0.0, std=0.02)
+        nn.init.normal_(self.cls_token, mean=0.0, std=0.02)
+
+        self.feature_blocks = nn.ModuleList(
+            [
+                _TokenSelfAttentionBlock(
+                    self.hidden_size,
+                    self.n_feature_heads,
+                    self.feature_ffn_mult,
+                    self.feature_dropout,
+                    self._use_orthogonal,
+                    args.use_ReLU,
+                )
+                for _ in range(self.n_feature_layers)
+            ]
+        )
+
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            self.rnn = RNNLayer(self.hidden_size, self.hidden_size, self._recurrent_N, self._use_orthogonal)
+            scorer_dim = 2 * self.hidden_size
+        else:
+            scorer_dim = self.hidden_size
+
+        self.scorer = init_output_(nn.Linear(scorer_dim, 1))
+        self.to(device)
+
+    def _encode_links(self, obs):
+        batch_size = obs.shape[0]
+        link_obs = obs.view(batch_size, self.n_links, self.link_feature_dim)
+        if self._use_feature_normalization:
+            link_obs = self.feature_norm(link_obs)
+
+        feature_tokens = self.value_encoder(
+            link_obs.reshape(batch_size * self.n_links * self.link_feature_dim, 1)
+        )
+        feature_tokens = feature_tokens.view(
+            batch_size * self.n_links,
+            self.link_feature_dim,
+            self.hidden_size,
+        )
+
+        cls_tokens = self.cls_token.expand(batch_size * self.n_links, -1, -1)
+        token_sequence = torch.cat((cls_tokens, feature_tokens), dim=1)
+        token_sequence = token_sequence + self.feature_pos_embedding
+
+        for block in self.feature_blocks:
+            token_sequence = block(token_sequence)
+
+        return token_sequence[:, 0, :].view(batch_size, self.n_links, self.hidden_size)
+
+    def _compute_logits(self, obs, rnn_states, masks, available_actions=None):
+        obs = check(obs).to(**self.tpdv)
+        rnn_states = check(rnn_states).to(**self.tpdv)
+        masks = check(masks).to(**self.tpdv)
+        if available_actions is not None:
+            available_actions = check(available_actions).to(**self.tpdv)
+
+        link_embed = self._encode_links(obs)
+
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            pooled = link_embed.mean(dim=1)
+            context, rnn_states = self.rnn(pooled, rnn_states, masks)
+            context = context.unsqueeze(1).expand(-1, self.n_links, -1)
+            scorer_input = torch.cat((link_embed, context), dim=-1)
+        else:
+            scorer_input = link_embed
+
+        logits = self.scorer(scorer_input).squeeze(-1)
+        if available_actions is not None:
+            logits = logits.masked_fill(available_actions == 0, -1.0e10)
+        return logits, rnn_states
+
+    def forward(self, obs, rnn_states, masks, available_actions=None, deterministic=False):
+        logits, rnn_states = self._compute_logits(obs, rnn_states, masks, available_actions)
+        action_logits = FixedCategorical(logits=logits)
+        actions = action_logits.mode() if deterministic else action_logits.sample()
+        action_log_probs = action_logits.log_probs(actions)
+        return actions, action_log_probs, rnn_states
+
+    def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
+        logits, _ = self._compute_logits(obs, rnn_states, masks, available_actions)
+        action = check(action).to(**self.tpdv)
+        if active_masks is not None:
+            active_masks = check(active_masks).to(**self.tpdv)
+
+        action_logits = FixedCategorical(logits=logits)
+        action_log_probs = action_logits.log_probs(action)
+        if active_masks is not None:
+            dist_entropy = (action_logits.entropy() * active_masks.squeeze(-1)).sum() / active_masks.sum()
+        else:
+            dist_entropy = action_logits.entropy().mean()
+        return action_log_probs, dist_entropy
 
 
 class TemporalLinkScorerActor(nn.Module):
@@ -473,7 +625,7 @@ class TemporalLinkScorerActor(nn.Module):
         nn.init.normal_(self.temporal_pos_embedding, mean=0.0, std=0.02)
         self.temporal_blocks = nn.ModuleList(
             [
-                _LinkTemporalSelfAttentionBlock(
+                _TokenSelfAttentionBlock(
                     self.hidden_size,
                     self.link_temporal_heads,
                     self.link_temporal_ffn_mult,
@@ -552,6 +704,137 @@ class TemporalLinkScorerActor(nn.Module):
         return action_log_probs, dist_entropy
 
 
+class TransformerAllocatorActor(nn.Module):
+    """UAV-token self-attention actor for Dirichlet resource allocation."""
+
+    def __init__(self, args, obs_space, action_space, device=torch.device("cpu")):
+        super(TransformerAllocatorActor, self).__init__()
+        self.hidden_size = args.hidden_size
+        self._gain = args.gain
+        self._use_orthogonal = args.use_orthogonal
+        self._use_feature_normalization = args.use_feature_normalization
+        self._use_policy_active_masks = args.use_policy_active_masks
+        self._use_naive_recurrent_policy = args.use_naive_recurrent_policy
+        self._use_recurrent_policy = args.use_recurrent_policy
+        self._recurrent_N = args.recurrent_N
+        self.n_uavs = int(getattr(args, "num_agents", 0))
+        self.n_heads = int(getattr(args, "allocator_transformer_heads", 1))
+        self.n_layers = int(getattr(args, "allocator_transformer_layers", 1))
+        self.ffn_mult = int(getattr(args, "allocator_transformer_ffn_mult", 1))
+        self.dropout = float(getattr(args, "allocator_transformer_dropout", 0.0))
+        self.tpdv = dict(dtype=torch.float32, device=device)
+
+        if self.n_uavs <= 0:
+            raise ValueError("--num_agents must be >= 1 for transformer allocator.")
+        if self.n_heads <= 0:
+            raise ValueError("--allocator_transformer_heads must be >= 1.")
+        if self.n_layers <= 0:
+            raise ValueError("--allocator_transformer_layers must be >= 1.")
+        if self.ffn_mult <= 0:
+            raise ValueError("--allocator_transformer_ffn_mult must be >= 1.")
+
+        obs_shape = get_shape_from_obs_space(obs_space)
+        if len(obs_shape) != 1:
+            raise ValueError("TransformerAllocatorActor expects a flat Box observation space.")
+
+        obs_dim = int(obs_shape[0])
+        if obs_dim % self.n_uavs != 0:
+            raise ValueError(
+                f"Transformer allocator observation dim {obs_dim} is not divisible by number of UAVs {self.n_uavs}."
+            )
+        self.uav_feature_dim = obs_dim // self.n_uavs
+
+        if action_space.__class__.__name__ != "Box":
+            raise ValueError("TransformerAllocatorActor expects a Box action space for Dirichlet allocation.")
+        action_dim = int(action_space.shape[0])
+        if action_dim != self.n_uavs:
+            raise ValueError(
+                f"Transformer allocator action dim {action_dim} must match number of UAVs {self.n_uavs}."
+            )
+
+        if self._use_feature_normalization:
+            self.feature_norm = nn.LayerNorm(self.uav_feature_dim)
+
+        init_method = [nn.init.xavier_uniform_, nn.init.orthogonal_][self._use_orthogonal]
+        hidden_gain = nn.init.calculate_gain(["tanh", "relu"][args.use_ReLU])
+        active_func = [nn.Tanh(), nn.ReLU()][args.use_ReLU]
+
+        def init_hidden_(m):
+            return init(m, init_method, lambda x: nn.init.constant_(x, 0), gain=hidden_gain)
+
+        self.token_encoder = nn.Sequential(
+            init_hidden_(nn.Linear(self.uav_feature_dim, self.hidden_size)),
+            active_func,
+            nn.LayerNorm(self.hidden_size),
+        )
+        self.transformer_blocks = nn.ModuleList(
+            [
+                _TokenSelfAttentionBlock(
+                    self.hidden_size,
+                    self.n_heads,
+                    self.ffn_mult,
+                    self.dropout,
+                    self._use_orthogonal,
+                    args.use_ReLU,
+                )
+                for _ in range(self.n_layers)
+            ]
+        )
+        self.output_encoder = nn.Sequential(
+            init_hidden_(nn.Linear(self.hidden_size * self.n_uavs, self.hidden_size)),
+            active_func,
+            nn.LayerNorm(self.hidden_size),
+        )
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            self.rnn = RNNLayer(self.hidden_size, self.hidden_size, self._recurrent_N, self._use_orthogonal)
+        self.act = ACTLayer(
+            action_space,
+            self.hidden_size,
+            self._use_orthogonal,
+            self._gain,
+            args,
+        )
+        self.to(device)
+
+    def _actor_features(self, obs):
+        obs = check(obs).to(**self.tpdv)
+        batch_size = obs.shape[0]
+        uav_obs = obs.view(batch_size, self.n_uavs, self.uav_feature_dim)
+        if self._use_feature_normalization:
+            uav_obs = self.feature_norm(uav_obs)
+
+        uav_embed = self.token_encoder(uav_obs.reshape(batch_size * self.n_uavs, self.uav_feature_dim))
+        uav_embed = uav_embed.view(batch_size, self.n_uavs, self.hidden_size)
+        for block in self.transformer_blocks:
+            uav_embed = block(uav_embed)
+        return self.output_encoder(uav_embed.reshape(batch_size, self.n_uavs * self.hidden_size))
+
+    def forward(self, obs, rnn_states, masks, available_actions=None, deterministic=False):
+        rnn_states = check(rnn_states).to(**self.tpdv)
+        _ = check(masks).to(**self.tpdv)
+        if available_actions is not None:
+            available_actions = check(available_actions).to(**self.tpdv)
+        actor_features = self._actor_features(obs)
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
+        actions, action_log_probs = self.act(actor_features, available_actions, deterministic)
+        return actions, action_log_probs, rnn_states
+
+    def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
+        _ = check(rnn_states).to(**self.tpdv)
+        _ = check(masks).to(**self.tpdv)
+        action = check(action).to(**self.tpdv)
+        if available_actions is not None:
+            available_actions = check(available_actions).to(**self.tpdv)
+        if active_masks is not None:
+            active_masks = check(active_masks).to(**self.tpdv)
+
+        actor_features = self._actor_features(obs)
+        if self._use_naive_recurrent_policy or self._use_recurrent_policy:
+            actor_features, _ = self.rnn(actor_features, rnn_states, masks)
+        return self.act.evaluate_actions(actor_features, action, available_actions, active_masks)
+
+
 class R_Actor(nn.Module):
     """
     Actor network class for MAPPO. Outputs actions given observations.
@@ -573,7 +856,12 @@ class R_Actor(nn.Module):
         self.tpdv = dict(dtype=torch.float32, device=device)
         self._use_all_link_scorer = (
             getattr(args, "agent_role", "") == "link"
-            and getattr(args, "link_selection_mode", "") in ("rl_all", "rl_all_crossattn", "rl_all_temporal")
+            and getattr(args, "link_selection_mode", "") in ("rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn")
+        )
+        self._use_transformer_allocator = (
+            getattr(args, "agent_role", "") == "allocator"
+            and getattr(args, "time_allocation_mode", "") == "dirichlet"
+            and getattr(args, "allocator_actor_arch", "mlp") == "transformer"
         )
 
         if self._use_all_link_scorer:
@@ -581,8 +869,22 @@ class R_Actor(nn.Module):
                 self.link_actor = CrossAttentionLinkScorerActor(args, obs_space, action_space, device=device)
             elif getattr(args, "link_selection_mode", "") == "rl_all_temporal":
                 self.link_actor = TemporalLinkScorerActor(args, obs_space, action_space, device=device)
+            elif getattr(args, "link_selection_mode", "") == "rl_all_featureattn":
+                self.link_actor = FeatureTokenLinkScorerActor(args, obs_space, action_space, device=device)
             else:
                 self.link_actor = AllLinkScorerActor(args, obs_space, action_space, device=device)
+            self.to(device)
+            self.algo = args.algorithm_name
+            if isinstance(action_space, gym.spaces.MultiDiscrete):
+                self.multi_discrete = True
+                self.nvec = torch.tensor(action_space.nvec, dtype=torch.long)
+                self.action_dim = int(self.nvec.sum())
+            else:
+                self.multi_discrete = False
+            return
+
+        if self._use_transformer_allocator:
+            self.allocator_actor = TransformerAllocatorActor(args, obs_space, action_space, device=device)
             self.to(device)
             self.algo = args.algorithm_name
             if isinstance(action_space, gym.spaces.MultiDiscrete):
@@ -635,6 +937,8 @@ class R_Actor(nn.Module):
             available_actions = check(available_actions).to(**self.tpdv)
         if self._use_all_link_scorer:
             return self.link_actor(obs, rnn_states, masks, available_actions, deterministic)
+        if self._use_transformer_allocator:
+            return self.allocator_actor(obs, rnn_states, masks, available_actions, deterministic)
         actor_features = self.base(obs)
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
@@ -669,6 +973,8 @@ class R_Actor(nn.Module):
             active_masks = check(active_masks).to(**self.tpdv)
         if self._use_all_link_scorer:
             return self.link_actor.evaluate_actions(obs, rnn_states, action, masks, available_actions, active_masks)
+        if self._use_transformer_allocator:
+            return self.allocator_actor.evaluate_actions(obs, rnn_states, action, masks, available_actions, active_masks)
 
         actor_features = self.base(obs)
 

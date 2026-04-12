@@ -12,8 +12,8 @@ _GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(5)
 _GH_SQRT_TWO = np.sqrt(2.0)
 _GH_INV_SQRT_PI = 1.0 / np.sqrt(np.pi)
 _GH_INV_PI = 1.0 / np.pi
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal"))
-_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn", "rl_all_temporal"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"))
+_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"))
 
 
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):

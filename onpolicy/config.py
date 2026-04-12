@@ -482,8 +482,8 @@ def get_config():
         choices=["split", "no_split"],
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
-        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal"],
-        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options; rl_all_temporal augments rl_all with temporal attention over recent link observations.")
+        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"],
+        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options; rl_all_temporal augments rl_all with temporal attention over recent link observations; rl_all_featureattn replaces the per-link MLP scorer with feature-token self-attention.")
     parser.add_argument("--link_candidate_count", type=int, default=2,
         help="Number of relay candidates exposed to the hierarchical link-selection policy.")
     parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
@@ -506,6 +506,25 @@ def get_config():
         help="Expansion multiplier for the rl_all_temporal feed-forward block width.")
     parser.add_argument("--link_temporal_dropout", type=float, default=0.0,
         help="Dropout applied inside the rl_all_temporal temporal attention scorer.")
+    parser.add_argument("--link_feature_heads", type=int, default=1,
+        help="Number of attention heads used by rl_all_featureattn within each link's feature-token sequence.")
+    parser.add_argument("--link_feature_layers", type=int, default=1,
+        help="Number of self-attention blocks used by rl_all_featureattn within each link.")
+    parser.add_argument("--link_feature_ffn_mult", type=int, default=1,
+        help="Expansion multiplier for the rl_all_featureattn feed-forward block width.")
+    parser.add_argument("--link_feature_dropout", type=float, default=0.0,
+        help="Dropout applied inside the rl_all_featureattn feature-token scorer.")
+    parser.add_argument("--allocator_actor_arch", type=str, default="mlp",
+        choices=["mlp", "transformer"],
+        help="Actor architecture for the hierarchical allocator stage. mlp keeps the existing MLP actor; transformer uses UAV-token self-attention for Dirichlet allocation.")
+    parser.add_argument("--allocator_transformer_heads", type=int, default=1,
+        help="Number of attention heads used by the transformer allocator actor.")
+    parser.add_argument("--allocator_transformer_layers", type=int, default=1,
+        help="Number of self-attention blocks used by the transformer allocator actor.")
+    parser.add_argument("--allocator_transformer_ffn_mult", type=int, default=1,
+        help="Expansion multiplier for the transformer allocator feed-forward block width.")
+    parser.add_argument("--allocator_transformer_dropout", type=float, default=0.0,
+        help="Dropout applied inside the transformer allocator actor.")
     parser.add_argument("--use_statistical_reliability_obs", action="store_true", default=False,
         help="Expose observable channel reliability features such as measured LoS flags and predicted NLoS probabilities in hierarchical link/QP observations.")
     parser.add_argument("--disable_reliability_std_obs", action="store_true", default=False,
