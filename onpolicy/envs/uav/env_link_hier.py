@@ -12,8 +12,8 @@ _GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(5)
 _GH_SQRT_TWO = np.sqrt(2.0)
 _GH_INV_SQRT_PI = 1.0 / np.sqrt(np.pi)
 _GH_INV_PI = 1.0 / np.pi
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"))
-_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
+_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
 
 
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
@@ -55,6 +55,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.use_link_stage = link_selection_mode in _HIER_LINK_SELECTION_MODES
         self.use_all_link_scoring = link_selection_mode in _ALL_LINK_SCORING_MODES
         self.use_temporal_link_history = link_selection_mode == "rl_all_temporal"
+        self.use_global_link_context = link_selection_mode == "rl_all_global"
         self.link_temporal_history_len = max(1, int(getattr(args, "link_temporal_history_len", 4)))
         self.n_link_agents = self.n_uavs if self.use_link_stage else 0
         self.time_allocation_mode = args.time_allocation_mode
@@ -96,6 +97,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.n_link_options = self.n_uavs if self.use_all_link_scoring else (self.n_link_candidates + 1)
         if self.use_all_link_scoring:
             self.link_obs_dim = self.n_link_options * self.link_feature_dim
+            if self.use_global_link_context:
+                self.link_obs_dim = self.n_uavs * self.link_obs_dim + self.n_uavs
         else:
             if self.use_statistical_reliability_obs:
                 extra_per_option = 2 + (1 if self.use_reliability_std_obs else 0)
@@ -190,6 +193,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._uav_indices = np.arange(self.n_uavs, dtype=np.int64)
         self._all_link_direct_indicator = (
             np.eye(self.n_link_options, dtype=np.float64) if self.use_all_link_scoring else None
+        )
+        self._global_link_query_identity = (
+            np.eye(self.n_uavs, dtype=np.float32) if self.use_global_link_context else None
         )
         self.link_obs_history = None
         if self.use_temporal_link_history:
@@ -772,38 +778,19 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         link_option_pred = np.asarray(self.link_option_pred, dtype=np.float64) / self.scale_transmission_rate
 
         if self.use_all_link_scoring:
-            if self.relay_enabled:
-                u2u = np.asarray(self.u2u_distance, dtype=np.float64) / self.scale_distance
-                p2u_features = p2u
-                angle_features = angles
-            else:
-                u2u = np.zeros_like(p2u, dtype=np.float64)
-                direct_p2u = np.diag(p2u)
-                direct_angle = np.diag(angles)
-                p2u_features = np.broadcast_to(direct_p2u[:, None], (self.n_uavs, self.n_link_options))
-                angle_features = np.broadcast_to(direct_angle[:, None], (self.n_uavs, self.n_link_options))
-
-            u2u = np.asarray(u2u, dtype=np.float64).copy()
-            u2u[self._uav_indices, self._uav_indices] = 0.0
-            feature_planes = [
-                self._all_link_direct_indicator,
-                u2u,
-                p2u_features,
-                angle_features,
-                link_option_pred,
-            ]
-            if self.use_statistical_reliability_obs:
-                feature_planes.extend(
-                    [
-                        self.link_option_current_los_flag,
-                        self.link_option_pred_nlos_prob,
-                    ]
-                )
-                if self.use_reliability_std_obs:
-                    feature_planes.append(
-                        self.link_option_pred_std / self.scale_transmission_rate
-                    )
-            return np.stack(feature_planes, axis=-1).reshape(self.n_uavs, -1).astype(np.float32, copy=False)
+            feature_tensor = self._get_all_link_feature_tensor(
+                p2u=p2u,
+                angles=angles,
+                link_option_pred=link_option_pred,
+            )
+            if self.use_global_link_context:
+                global_tokens = feature_tensor.reshape(1, -1).astype(np.float32, copy=False)
+                global_tokens = np.broadcast_to(global_tokens, (self.n_uavs, global_tokens.shape[1]))
+                return np.concatenate(
+                    [global_tokens, self._global_link_query_identity],
+                    axis=1,
+                ).astype(np.float32, copy=False)
+            return feature_tensor.reshape(self.n_uavs, -1).astype(np.float32, copy=False)
 
         relay_idx = np.asarray(self.relay_candidates, dtype=np.int64)
         rows = self._uav_indices[:, None]
@@ -830,6 +817,40 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                     self.link_option_pred_std / self.scale_transmission_rate
                 )
         return np.concatenate(components, axis=1).astype(np.float32, copy=False)
+
+    def _get_all_link_feature_tensor(self, p2u, angles, link_option_pred):
+        if self.relay_enabled:
+            u2u = np.asarray(self.u2u_distance, dtype=np.float64) / self.scale_distance
+            p2u_features = p2u
+            angle_features = angles
+        else:
+            u2u = np.zeros_like(p2u, dtype=np.float64)
+            direct_p2u = np.diag(p2u)
+            direct_angle = np.diag(angles)
+            p2u_features = np.broadcast_to(direct_p2u[:, None], (self.n_uavs, self.n_link_options))
+            angle_features = np.broadcast_to(direct_angle[:, None], (self.n_uavs, self.n_link_options))
+
+        u2u = np.asarray(u2u, dtype=np.float64).copy()
+        u2u[self._uav_indices, self._uav_indices] = 0.0
+        feature_planes = [
+            self._all_link_direct_indicator,
+            u2u,
+            p2u_features,
+            angle_features,
+            link_option_pred,
+        ]
+        if self.use_statistical_reliability_obs:
+            feature_planes.extend(
+                [
+                    self.link_option_current_los_flag,
+                    self.link_option_pred_nlos_prob,
+                ]
+            )
+            if self.use_reliability_std_obs:
+                feature_planes.append(
+                    self.link_option_pred_std / self.scale_transmission_rate
+                )
+        return np.stack(feature_planes, axis=-1)
 
     def _get_link_obs(self):
         return self._format_link_obs_for_policy(self._get_link_obs_current())

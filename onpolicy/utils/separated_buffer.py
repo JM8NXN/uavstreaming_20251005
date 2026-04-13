@@ -33,8 +33,16 @@ class SeparatedReplayBuffer(object):
         if type(share_obs_shape[-1]) == list:
             share_obs_shape = share_obs_shape[:1]
 
-        self.share_obs = np.zeros((self.episode_length + 1, self.n_rollout_threads, *share_obs_shape), dtype=np.float32)
+        self.share_obs_is_obs = bool(getattr(args, "share_obs_is_obs", False))
         self.obs = np.zeros((self.episode_length + 1, self.n_rollout_threads, *obs_shape), dtype=np.float32)
+        if self.share_obs_is_obs:
+            if tuple(share_obs_shape) != tuple(obs_shape):
+                raise ValueError(
+                    f"share_obs_is_obs requires identical obs/share_obs shapes, got {obs_shape} and {share_obs_shape}."
+                )
+            self.share_obs = self.obs
+        else:
+            self.share_obs = np.zeros((self.episode_length + 1, self.n_rollout_threads, *share_obs_shape), dtype=np.float32)
 
         self.rnn_states = np.zeros((self.episode_length + 1, self.n_rollout_threads, self.recurrent_N, self.rnn_hidden_size), dtype=np.float32)
         self.rnn_states_critic = np.zeros_like(self.rnn_states)
@@ -70,8 +78,9 @@ class SeparatedReplayBuffer(object):
     def insert(self, share_obs, obs, rnn_states, rnn_states_critic, actions, action_log_probs,
                value_preds, rewards, masks, bad_masks=None, active_masks=None, available_actions=None,
                costs=None, cost_value_preds=None):
-        self.share_obs[self.step + 1] = share_obs.copy()
         self.obs[self.step + 1] = obs.copy()
+        if not self.share_obs_is_obs:
+            self.share_obs[self.step + 1] = share_obs.copy()
         self.rnn_states[self.step + 1] = rnn_states.copy()
         self.rnn_states_critic[self.step + 1] = rnn_states_critic.copy()
         self.actions[self.step] = actions.copy()
@@ -99,8 +108,9 @@ class SeparatedReplayBuffer(object):
     def chooseinsert(self, share_obs, obs, rnn_states, rnn_states_critic, actions, action_log_probs,
                      value_preds, rewards, masks, bad_masks=None, active_masks=None, available_actions=None,
                      costs=None, cost_value_preds=None):
-        self.share_obs[self.step] = share_obs.copy()
         self.obs[self.step] = obs.copy()
+        if not self.share_obs_is_obs:
+            self.share_obs[self.step] = share_obs.copy()
         self.rnn_states[self.step + 1] = rnn_states.copy()
         self.rnn_states_critic[self.step + 1] = rnn_states_critic.copy()
         self.actions[self.step] = actions.copy()
@@ -126,8 +136,9 @@ class SeparatedReplayBuffer(object):
         self.step = (self.step + 1) % self.episode_length
     
     def after_update(self):
-        self.share_obs[0] = self.share_obs[-1].copy()
         self.obs[0] = self.obs[-1].copy()
+        if not self.share_obs_is_obs:
+            self.share_obs[0] = self.share_obs[-1].copy()
         self.rnn_states[0] = self.rnn_states[-1].copy()
         self.rnn_states_critic[0] = self.rnn_states_critic[-1].copy()
         self.cost_value_preds[0] = self.cost_value_preds[-1].copy()

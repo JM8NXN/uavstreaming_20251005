@@ -11,7 +11,7 @@ from tensorboardX import SummaryWriter
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 from onpolicy.utils.util import update_linear_schedule
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
 
 def _t2n(x):
     return x.detach().cpu().numpy()
@@ -109,7 +109,8 @@ class Runner(object):
             tr = TrainAlgo(self.all_args, self.policy[agent_id], device = self.device)
             # buffer
             share_observation_space = self._get_agent_share_observation_space(agent_id)
-            bu = SeparatedReplayBuffer(self.all_args,
+            buffer_args = self._get_buffer_args(agent_id)
+            bu = SeparatedReplayBuffer(buffer_args,
                                        self.envs.observation_space[agent_id],
                                        share_observation_space,
                                        self.envs.action_space[agent_id])
@@ -128,6 +129,9 @@ class Runner(object):
         if self._is_allocator_agent(agent_id):
             policy_args.agent_role = "allocator"
         return policy_args
+
+    def _get_buffer_args(self, agent_id):
+        return self.all_args
 
     def _is_allocator_agent(self, agent_id):
         allocator_modes = {

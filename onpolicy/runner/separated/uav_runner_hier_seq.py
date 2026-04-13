@@ -7,7 +7,7 @@ from argparse import Namespace
 from onpolicy.runner.separated.base_runner import Runner
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
 
 
 def _t2n(x):
@@ -67,10 +67,12 @@ class UAVRunnerHierSeq(Runner):
         self._pending_allocator = None
         self._pending_qp = None
         self._policy_groups = self._build_policy_groups()
-        self._merged_group_buffers = {}
+        self._shared_group_buffers = {}
         for agent_ids in self._policy_groups:
-            if len(agent_ids) > 1:
-                self._merged_group_buffers[tuple(agent_ids)] = self._make_merged_buffer(agent_ids)
+            if self._group_uses_shared_policy(agent_ids):
+                self._shared_group_buffers[tuple(agent_ids)] = self._make_shared_group_buffer(agent_ids)
+                for agent_id in agent_ids:
+                    self.buffer[agent_id] = None
 
     def _stage_groups(self):
         groups = []
@@ -90,6 +92,14 @@ class UAVRunnerHierSeq(Runner):
         else:
             policy_args.agent_role = "agent"
         return policy_args
+
+    def _get_buffer_args(self, agent_id):
+        buffer_args = Namespace(**vars(self.all_args))
+        buffer_args.share_obs_is_obs = self._space_compatible(
+            self._get_effective_share_observation_space(agent_id),
+            self.envs.observation_space[agent_id],
+        )
+        return buffer_args
 
     @staticmethod
     def _coerce_metric_value(value):
@@ -127,7 +137,18 @@ class UAVRunnerHierSeq(Runner):
         return stage_train_infos
 
     def _use_centralized_v_for_agent(self, agent_id):
+        if (
+            self.use_link_stage
+            and agent_id in self.link_agent_ids
+            and getattr(self.all_args, "link_selection_mode", "") == "rl_all_global"
+        ):
+            return False
         return self.use_link_stage and self._use_link_mappo and agent_id in self.link_agent_ids
+
+    def _get_effective_share_observation_space(self, agent_id):
+        if self._use_centralized_v_for_agent(agent_id):
+            return self.envs.share_observation_space[agent_id]
+        return self.envs.observation_space[agent_id]
 
     @staticmethod
     def _space_signature(space):
@@ -150,13 +171,13 @@ class UAVRunnerHierSeq(Runner):
 
         master_id = agent_ids[0]
         master_obs = self.envs.observation_space[master_id]
-        master_share_obs = self.envs.share_observation_space[master_id]
+        master_share_obs = self._get_effective_share_observation_space(master_id)
         master_action = self.envs.action_space[master_id]
 
         for agent_id in agent_ids[1:]:
             if not self._space_compatible(master_obs, self.envs.observation_space[agent_id]):
                 raise ValueError(f"share_policy=True requires compatible {tag} obs spaces.")
-            if not self._space_compatible(master_share_obs, self.envs.share_observation_space[agent_id]):
+            if not self._space_compatible(master_share_obs, self._get_effective_share_observation_space(agent_id)):
                 raise ValueError(f"share_policy=True requires compatible {tag} share-obs spaces.")
             if not self._space_compatible(master_action, self.envs.action_space[agent_id]):
                 raise ValueError(f"share_policy=True requires compatible {tag} action spaces.")
@@ -188,16 +209,31 @@ class UAVRunnerHierSeq(Runner):
         groups.extend([[agent_id] for agent_id in self.qp_agent_ids])
         return groups
 
-    def _make_merged_buffer(self, agent_ids):
+    def _make_shared_group_buffer(self, agent_ids):
         master_id = agent_ids[0]
         args = Namespace(**vars(self.all_args))
         args.n_rollout_threads = self.n_rollout_threads * len(agent_ids)
-        share_obs_space = self._get_agent_share_observation_space(master_id)
+        args.share_obs_is_obs = self._group_share_obs_matches_obs(agent_ids)
+        share_obs_space = self._get_effective_share_observation_space(master_id)
         return SeparatedReplayBuffer(
             args,
             self.envs.observation_space[master_id],
             share_obs_space,
             self.envs.action_space[master_id],
+        )
+
+    def _get_shared_group_buffer(self, agent_ids):
+        if not self._group_uses_shared_policy(agent_ids):
+            return None
+        return self._shared_group_buffers.get(tuple(agent_ids))
+
+    def _group_share_obs_matches_obs(self, agent_ids):
+        if not agent_ids:
+            return False
+        master_id = agent_ids[0]
+        return self._space_compatible(
+            self._get_effective_share_observation_space(master_id),
+            self.envs.observation_space[master_id],
         )
 
     def _build_group_share_obs(self, obs_batch, agent_ids):
@@ -214,46 +250,97 @@ class UAVRunnerHierSeq(Runner):
             for local_idx, agent_id in enumerate(agent_ids)
         }
 
-    def _refresh_merged_group_buffer(self, agent_ids):
-        merged = self._merged_group_buffers[tuple(agent_ids)]
-        array_attrs = (
-            "share_obs",
-            "obs",
-            "rnn_states",
-            "rnn_states_critic",
-            "value_preds",
-            "returns",
-            "cost_value_preds",
-            "cost_returns",
-            "actions",
-            "action_log_probs",
-            "rewards",
-            "costs",
-            "masks",
-            "bad_masks",
-            "active_masks",
-        )
-        for attr in array_attrs:
-            setattr(
-                merged,
-                attr,
-                np.concatenate([getattr(self.buffer[agent_id], attr) for agent_id in agent_ids], axis=1).copy(),
+    @staticmethod
+    def _flatten_group_batch(batch):
+        batch = np.asarray(batch)
+        if batch.ndim < 2:
+            raise ValueError(f"Expected group batch with agent axis, got shape {batch.shape}.")
+        return np.swapaxes(batch, 0, 1).reshape(-1, *batch.shape[2:])
+
+    def _build_flat_group_share_obs(self, obs_batch, agent_ids):
+        obs_batch = np.asarray(obs_batch, dtype=np.float32)
+        if obs_batch.ndim == 2:
+            obs_batch = obs_batch[:, None, :]
+
+        if self._group_share_obs_matches_obs(agent_ids):
+            return self._flatten_group_batch(obs_batch).astype(np.float32, copy=False)
+
+        if agent_ids and self._use_centralized_v_for_agent(agent_ids[0]):
+            share_obs = obs_batch.reshape(obs_batch.shape[0], -1)
+            return np.tile(share_obs, (len(agent_ids), 1)).astype(np.float32, copy=False)
+
+        return self._flatten_group_batch(obs_batch).astype(np.float32, copy=False)
+
+    def _write_shared_group_obs(self, agent_ids, step, obs_batch):
+        buffer = self._get_shared_group_buffer(agent_ids)
+        flat_obs = self._flatten_group_batch(np.asarray(obs_batch, dtype=np.float32)).astype(np.float32, copy=False)
+        buffer.obs[step] = flat_obs.copy()
+        if not buffer.share_obs_is_obs:
+            buffer.share_obs[step] = self._build_flat_group_share_obs(obs_batch, agent_ids).copy()
+        return buffer
+
+    def _insert_shared_group_transition(self, agent_ids, next_obs_batch, data, reward_batch, done_batch):
+        buffer = self._get_shared_group_buffer(agent_ids)
+        next_obs_batch = np.asarray(next_obs_batch, dtype=np.float32)
+        reward_batch = np.asarray(reward_batch, dtype=np.float32)
+        done_batch = np.asarray(done_batch, dtype=bool)
+
+        if reward_batch.ndim == 2:
+            reward_batch = reward_batch[..., None]
+        elif reward_batch.ndim != 3 or reward_batch.shape[-1] != 1:
+            raise ValueError(
+                f"Expected reward batch shape (threads, agents) or (threads, agents, 1), got {reward_batch.shape}."
             )
 
-        if merged.available_actions is not None:
-            merged.available_actions = np.concatenate(
-                [self.buffer[agent_id].available_actions for agent_id in agent_ids],
-                axis=1,
-            ).copy()
+        if done_batch.ndim == 3 and done_batch.shape[-1] == 1:
+            done_batch = done_batch[..., 0]
+        elif done_batch.ndim != 2:
+            raise ValueError(
+                f"Expected done batch shape (threads, agents) or (threads, agents, 1), got {done_batch.shape}."
+            )
 
-        merged.step = self.buffer[agent_ids[0]].step
-        merged.factor = None
-        return merged
+        flat_next_obs = self._flatten_group_batch(next_obs_batch).astype(np.float32, copy=False)
+        if buffer.share_obs_is_obs:
+            flat_next_share_obs = flat_next_obs
+        else:
+            flat_next_share_obs = self._build_flat_group_share_obs(next_obs_batch, agent_ids)
 
-    def _scatter_group_attr(self, agent_ids, attr, merged):
-        chunks = np.split(getattr(merged, attr), len(agent_ids), axis=1)
-        for agent_id, chunk in zip(agent_ids, chunks):
-            getattr(self.buffer[agent_id], attr)[...] = chunk
+        flat_done = self._flatten_group_batch(done_batch.astype(np.bool_)).reshape(-1)
+        flat_rewards = self._flatten_group_batch(reward_batch).astype(np.float32, copy=False)
+        masks = np.ones((buffer.n_rollout_threads, 1), dtype=np.float32)
+        masks[flat_done] = 0.0
+
+        rnn_states = data["_flat_rnn_states"].copy()
+        rnn_states_critic = data["_flat_rnn_states_critic"].copy()
+        rnn_states[flat_done] = 0.0
+        rnn_states_critic[flat_done] = 0.0
+
+        buffer.insert(
+            flat_next_share_obs,
+            flat_next_obs,
+            rnn_states,
+            rnn_states_critic,
+            data["_flat_actions"],
+            data["_flat_action_log_probs"],
+            data["_flat_values"],
+            flat_rewards,
+            masks,
+        )
+
+    def _get_zero_group_obs(self, agent_ids):
+        obs_shape = self.envs.observation_space[agent_ids[0]].shape
+        return np.zeros((self.n_rollout_threads, len(agent_ids), *obs_shape), dtype=np.float32)
+
+    def _get_group_episode_rewards(self, agent_ids):
+        shared_buffer = self._get_shared_group_buffer(agent_ids)
+        if shared_buffer is None:
+            return [
+                float(np.mean(self.buffer[agent_id].rewards) * self.episode_length) for agent_id in agent_ids
+            ]
+        reward_chunks = np.split(shared_buffer.rewards, len(agent_ids), axis=1)
+        return [
+            float(np.mean(chunk) * self.episode_length) for chunk in reward_chunks
+        ]
 
     def _group_uses_shared_policy(self, agent_ids):
         if len(agent_ids) <= 1:
@@ -296,6 +383,16 @@ class UAVRunnerHierSeq(Runner):
             master_id = agent_ids[0]
             trainer = self.trainer[master_id]
             trainer.prep_rollout()
+            shared_buffer = self._get_shared_group_buffer(agent_ids)
+
+            if shared_buffer is not None:
+                next_value = trainer.policy.get_values(
+                    shared_buffer.share_obs[-1],
+                    shared_buffer.rnn_states_critic[-1],
+                    shared_buffer.masks[-1],
+                )
+                shared_buffer.compute_returns(_t2n(next_value), trainer.value_normalizer)
+                continue
 
             if len(agent_ids) == 1:
                 buffer = self.buffer[master_id]
@@ -307,15 +404,6 @@ class UAVRunnerHierSeq(Runner):
                 buffer.compute_returns(_t2n(next_value), trainer.value_normalizer)
                 continue
 
-            merged = self._refresh_merged_group_buffer(agent_ids)
-            next_value = trainer.policy.get_values(
-                merged.share_obs[-1],
-                merged.rnn_states_critic[-1],
-                merged.masks[-1],
-            )
-            merged.compute_returns(_t2n(next_value), trainer.value_normalizer)
-            self._scatter_group_attr(agent_ids, "returns", merged)
-
     def train(self):
         train_infos = [None for _ in range(self.num_agents)]
 
@@ -323,27 +411,32 @@ class UAVRunnerHierSeq(Runner):
             master_id = agent_ids[0]
             trainer = self.trainer[master_id]
             trainer.prep_training()
+            shared_buffer = self._get_shared_group_buffer(agent_ids)
 
-            if len(agent_ids) == 1:
+            if shared_buffer is not None:
+                train_info = trainer.train(shared_buffer)
+                shared_buffer.after_update()
+            elif len(agent_ids) == 1:
                 train_info = trainer.train(self.buffer[master_id])
-            else:
-                merged = self._refresh_merged_group_buffer(agent_ids)
-                train_info = trainer.train(merged)
+                self.buffer[master_id].after_update()
 
             for agent_id in agent_ids:
                 train_infos[agent_id] = dict(train_info)
-                self.buffer[agent_id].after_update()
 
         return train_infos
 
     def warmup(self):
         if self.use_link_stage:
             link_obs = np.asarray(self.envs.reset_link(), dtype=np.float32)
-            share_obs = self._build_group_share_obs(link_obs, self.link_agent_ids)
-            for local_idx, agent_id in enumerate(self.link_agent_ids):
-                obs_agent = np.asarray(link_obs[:, local_idx], dtype=np.float32)
-                self.buffer[agent_id].obs[0] = obs_agent.copy()
-                self.buffer[agent_id].share_obs[0] = share_obs[agent_id]
+            shared_buffer = self._get_shared_group_buffer(self.link_agent_ids)
+            if shared_buffer is not None:
+                self._write_shared_group_obs(self.link_agent_ids, 0, link_obs)
+            else:
+                share_obs = self._build_group_share_obs(link_obs, self.link_agent_ids)
+                for local_idx, agent_id in enumerate(self.link_agent_ids):
+                    obs_agent = np.asarray(link_obs[:, local_idx], dtype=np.float32)
+                    self.buffer[agent_id].obs[0] = obs_agent.copy()
+                    self.buffer[agent_id].share_obs[0] = share_obs[agent_id]
             return link_obs
 
         if self.use_allocator_stage:
@@ -359,7 +452,6 @@ class UAVRunnerHierSeq(Runner):
         obs_batch = np.asarray(obs_batch, dtype=np.float32)
         if obs_batch.ndim == 2:
             obs_batch = obs_batch[:, None, :]
-        share_obs_batch = self._build_group_share_obs(obs_batch, agent_ids)
 
         group = {
             "values": {},
@@ -370,21 +462,15 @@ class UAVRunnerHierSeq(Runner):
         }
 
         actions_env = []
-        for local_idx, agent_id in enumerate(agent_ids):
-            obs_agent = np.asarray(obs_batch[:, local_idx], dtype=np.float32)
-            self.buffer[agent_id].obs[step] = obs_agent.copy()
-            self.buffer[agent_id].share_obs[step] = share_obs_batch[agent_id]
-
-        if self._group_uses_shared_policy(agent_ids):
+        shared_buffer = self._get_shared_group_buffer(agent_ids)
+        if shared_buffer is not None:
             master_id = agent_ids[0]
-            flat_share_obs = np.concatenate([self.buffer[agent_id].share_obs[step] for agent_id in agent_ids], axis=0)
-            flat_obs = np.concatenate([self.buffer[agent_id].obs[step] for agent_id in agent_ids], axis=0)
-            flat_rnn_states = np.concatenate([self.buffer[agent_id].rnn_states[step] for agent_id in agent_ids], axis=0)
-            flat_rnn_states_critic = np.concatenate(
-                [self.buffer[agent_id].rnn_states_critic[step] for agent_id in agent_ids],
-                axis=0,
-            )
-            flat_masks = np.concatenate([self.buffer[agent_id].masks[step] for agent_id in agent_ids], axis=0)
+            shared_buffer = self._write_shared_group_obs(agent_ids, step, obs_batch)
+            flat_obs = shared_buffer.obs[step]
+            flat_share_obs = shared_buffer.share_obs[step]
+            flat_rnn_states = shared_buffer.rnn_states[step]
+            flat_rnn_states_critic = shared_buffer.rnn_states_critic[step]
+            flat_masks = shared_buffer.masks[step]
 
             self.trainer[master_id].prep_rollout()
             value, action, action_log_prob, rnn_state, rnn_state_critic = self.trainer[master_id].policy.get_actions(
@@ -395,11 +481,17 @@ class UAVRunnerHierSeq(Runner):
                 flat_masks,
             )
 
-            value_chunks = np.split(_t2n(value), len(agent_ids), axis=0)
-            action_chunks = np.split(_t2n(action), len(agent_ids), axis=0)
-            action_log_prob_chunks = np.split(_t2n(action_log_prob), len(agent_ids), axis=0)
-            rnn_state_chunks = np.split(_t2n(rnn_state), len(agent_ids), axis=0)
-            rnn_state_critic_chunks = np.split(_t2n(rnn_state_critic), len(agent_ids), axis=0)
+            group["_flat_values"] = _t2n(value)
+            group["_flat_actions"] = _t2n(action)
+            group["_flat_action_log_probs"] = _t2n(action_log_prob)
+            group["_flat_rnn_states"] = _t2n(rnn_state)
+            group["_flat_rnn_states_critic"] = _t2n(rnn_state_critic)
+
+            value_chunks = np.split(group["_flat_values"], len(agent_ids), axis=0)
+            action_chunks = np.split(group["_flat_actions"], len(agent_ids), axis=0)
+            action_log_prob_chunks = np.split(group["_flat_action_log_probs"], len(agent_ids), axis=0)
+            rnn_state_chunks = np.split(group["_flat_rnn_states"], len(agent_ids), axis=0)
+            rnn_state_critic_chunks = np.split(group["_flat_rnn_states_critic"], len(agent_ids), axis=0)
 
             for agent_id, value_chunk, action_chunk, log_prob_chunk, rnn_chunk, critic_chunk in zip(
                 agent_ids,
@@ -416,6 +508,11 @@ class UAVRunnerHierSeq(Runner):
                 group["rnn_states_critic"][agent_id] = critic_chunk
                 actions_env.append(action_chunk)
         else:
+            share_obs_batch = self._build_group_share_obs(obs_batch, agent_ids)
+            for local_idx, agent_id in enumerate(agent_ids):
+                obs_agent = np.asarray(obs_batch[:, local_idx], dtype=np.float32)
+                self.buffer[agent_id].obs[step] = obs_agent.copy()
+                self.buffer[agent_id].share_obs[step] = share_obs_batch[agent_id]
             for agent_id in agent_ids:
                 self.trainer[agent_id].prep_rollout()
                 value, action, action_log_prob, rnn_state, rnn_state_critic = self.trainer[agent_id].policy.get_actions(
@@ -468,6 +565,16 @@ class UAVRunnerHierSeq(Runner):
         next_link_obs = np.asarray(next_link_obs, dtype=np.float32)
         rewards = np.asarray(rewards, dtype=np.float32)
         dones = np.asarray(dones, dtype=bool)
+        shared_buffer = self._get_shared_group_buffer(self.link_agent_ids)
+        if shared_buffer is not None:
+            self._insert_shared_group_transition(
+                self.link_agent_ids,
+                next_link_obs,
+                link_data,
+                rewards[:, self.link_agent_ids],
+                dones[:, self.link_agent_ids],
+            )
+            return
         share_obs = self._build_group_share_obs(next_link_obs, self.link_agent_ids)
         for local_idx, agent_id in enumerate(self.link_agent_ids):
             self._insert_transition(
@@ -500,6 +607,17 @@ class UAVRunnerHierSeq(Runner):
             return
 
         qp_obs = np.asarray(qp_obs, dtype=np.float32)
+        shared_buffer = self._get_shared_group_buffer(self.qp_agent_ids)
+        if shared_buffer is not None:
+            self._insert_shared_group_transition(
+                self.qp_agent_ids,
+                qp_obs,
+                self._pending_qp,
+                self._pending_qp["_shared_reward_batch"],
+                self._pending_qp["_shared_done_batch"],
+            )
+            self._pending_qp = None
+            return
         share_obs = self._build_group_share_obs(qp_obs, self.qp_agent_ids)
         for local_idx, agent_id in enumerate(self.qp_agent_ids):
             pending = self._pending_qp[agent_id]
@@ -528,16 +646,27 @@ class UAVRunnerHierSeq(Runner):
             self._pending_allocator = None
 
         if self._pending_qp is not None:
-            for agent_id in self.qp_agent_ids:
-                next_obs = np.zeros_like(self.buffer[agent_id].obs[0], dtype=np.float32)
-                done = np.ones((self.n_rollout_threads,), dtype=bool)
-                self._insert_transition(
-                    agent_id=agent_id,
-                    next_obs=next_obs,
-                    data=self._pending_qp,
-                    reward=self._pending_qp[agent_id]["reward"],
-                    done=done,
+            shared_buffer = self._get_shared_group_buffer(self.qp_agent_ids)
+            if shared_buffer is not None:
+                done = np.ones((self.n_rollout_threads, len(self.qp_agent_ids)), dtype=bool)
+                self._insert_shared_group_transition(
+                    self.qp_agent_ids,
+                    self._get_zero_group_obs(self.qp_agent_ids),
+                    self._pending_qp,
+                    self._pending_qp["_shared_reward_batch"],
+                    done,
                 )
+            else:
+                for agent_id in self.qp_agent_ids:
+                    next_obs = np.zeros_like(self.buffer[agent_id].obs[0], dtype=np.float32)
+                    done = np.ones((self.n_rollout_threads,), dtype=bool)
+                    self._insert_transition(
+                        agent_id=agent_id,
+                        next_obs=next_obs,
+                        data=self._pending_qp,
+                        reward=self._pending_qp[agent_id]["reward"],
+                        done=done,
+                    )
             self._pending_qp = None
 
     def _record_pending_allocator(self, alloc_data, rewards, dones):
@@ -559,6 +688,14 @@ class UAVRunnerHierSeq(Runner):
             "rnn_states": qp_data["rnn_states"],
             "rnn_states_critic": qp_data["rnn_states_critic"],
         }
+        if "_flat_values" in qp_data:
+            pending["_flat_values"] = qp_data["_flat_values"]
+            pending["_flat_actions"] = qp_data["_flat_actions"]
+            pending["_flat_action_log_probs"] = qp_data["_flat_action_log_probs"]
+            pending["_flat_rnn_states"] = qp_data["_flat_rnn_states"]
+            pending["_flat_rnn_states_critic"] = qp_data["_flat_rnn_states_critic"]
+            pending["_shared_reward_batch"] = np.asarray(rewards[:, self.qp_agent_ids], dtype=np.float32)
+            pending["_shared_done_batch"] = np.asarray(dones[:, self.qp_agent_ids], dtype=bool)
         for local_idx, agent_id in enumerate(self.qp_agent_ids):
             pending[agent_id] = {
                 "reward": np.asarray(rewards[:, agent_id], dtype=np.float32),
@@ -579,9 +716,7 @@ class UAVRunnerHierSeq(Runner):
                     ep_stats.append(stats)
 
         for stage_name, agent_ids in self._stage_groups():
-            per_agent_episode_rewards = [
-                float(np.mean(self.buffer[agent_id].rewards) * self.episode_length) for agent_id in agent_ids
-            ]
+            per_agent_episode_rewards = self._get_group_episode_rewards(agent_ids)
             stage_train_infos.setdefault(stage_name, {})
             stage_train_infos[stage_name]["average_episode_rewards"] = float(np.mean(per_agent_episode_rewards))
 

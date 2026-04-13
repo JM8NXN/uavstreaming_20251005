@@ -482,12 +482,12 @@ def get_config():
         choices=["split", "no_split"],
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
-        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn"],
-        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options; rl_all_temporal augments rl_all with temporal attention over recent link observations; rl_all_featureattn replaces the per-link MLP scorer with feature-token self-attention.")
+        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"],
+        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options; rl_all_temporal augments rl_all with temporal attention over recent link observations; rl_all_featureattn replaces the per-link MLP scorer with feature-token self-attention; rl_all_global exposes all UAV/all-link tokens plus a target-UAV query to each link agent.")
     parser.add_argument("--link_candidate_count", type=int, default=2,
         help="Number of relay candidates exposed to the hierarchical link-selection policy.")
     parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
-        help="Enable a centralized critic only for the rl_topk link-selection stage while keeping allocator/QP critics decentralized.")
+        help="Enable a centralized critic only for the hierarchical link-selection stage while keeping allocator/QP critics decentralized.")
     parser.add_argument("--link_attention_heads", type=int, default=4,
         help="Number of attention heads used by rl_all_crossattn link scorer.")
     parser.add_argument("--link_attention_layers", type=int, default=1,
@@ -514,6 +514,14 @@ def get_config():
         help="Expansion multiplier for the rl_all_featureattn feed-forward block width.")
     parser.add_argument("--link_feature_dropout", type=float, default=0.0,
         help="Dropout applied inside the rl_all_featureattn feature-token scorer.")
+    parser.add_argument("--link_global_heads", type=int, default=4,
+        help="Number of attention heads used by rl_all_global over global UAV-link tokens.")
+    parser.add_argument("--link_global_layers", type=int, default=1,
+        help="Number of self-attention blocks used by rl_all_global.")
+    parser.add_argument("--link_global_ffn_mult", type=int, default=2,
+        help="Expansion multiplier for the rl_all_global feed-forward block width.")
+    parser.add_argument("--link_global_dropout", type=float, default=0.0,
+        help="Dropout applied inside the rl_all_global scorer.")
     parser.add_argument("--allocator_actor_arch", type=str, default="mlp",
         choices=["mlp", "transformer"],
         help="Actor architecture for the hierarchical allocator stage. mlp keeps the existing MLP actor; transformer uses UAV-token self-attention for Dirichlet allocation.")
