@@ -171,7 +171,7 @@ def get_config():
     parser.add_argument("--algorithm_name", type=str,
                         default='mappo', choices=[
                             "rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec",
-                            "idqn", "dqn", "iqn", "cvar_dqn", "lagppo", "lagppo_continuous",
+                            "idqn", "dqn", "iqn", "cvar_dqn", "rainbow", "rainbow_hybrid", "rmappo_td3_alloc", "lagppo", "lagppo_continuous",
                             "sac_discrete", "sac_continuous",
                         ])
 
@@ -331,6 +331,26 @@ def get_config():
                         help="number of quantile atoms for IQN/QR-style value learning.")
     parser.add_argument("--cvar_alpha", type=float, default=0.25,
                         help="CVaR tail fraction for cvar_dqn (0,1].")
+    parser.add_argument("--rainbow_n_step", type=int, default=3,
+                        help="n-step return horizon for rainbow.")
+    parser.add_argument("--rainbow_replay_alpha", type=float, default=0.6,
+                        help="priority exponent alpha for rainbow prioritized replay.")
+    parser.add_argument("--rainbow_replay_beta_start", type=float, default=0.4,
+                        help="initial importance-sampling beta for rainbow prioritized replay.")
+    parser.add_argument("--rainbow_replay_beta_end", type=float, default=1.0,
+                        help="final importance-sampling beta for rainbow prioritized replay.")
+    parser.add_argument("--rainbow_replay_beta_steps", type=int, default=2000000,
+                        help="linear annealing steps for rainbow prioritized replay beta.")
+    parser.add_argument("--rainbow_priority_eps", type=float, default=1e-6,
+                        help="small positive constant added to rainbow priorities.")
+    parser.add_argument("--rainbow_noisy_std_init", type=float, default=0.5,
+                        help="initial sigma for rainbow noisy linear layers.")
+    parser.add_argument("--rainbow_disable_noisy", action="store_true", default=False,
+                        help="disable noisy layers and fall back to epsilon-greedy exploration for rainbow.")
+    parser.add_argument("--rainbow_dirichlet_lattice_order", type=int, default=3,
+                        help="simplex lattice order used to discretize dirichlet allocation for rainbow.")
+    parser.add_argument("--rainbow_dirichlet_prior", type=float, default=0.05,
+                        help="positive prior added before normalizing rainbow dirichlet codebook actions.")
     parser.add_argument("--stall_rate_target", type=float, default=0.10,
                         help="target stall rate for lagrangian PPO style optimization.")
     parser.add_argument("--lambda_lr", type=float, default=1e-3,
@@ -377,6 +397,30 @@ def get_config():
                         help="maximum log standard deviation for SAC Gaussian policy.")
     parser.add_argument("--sac_policy_update_interval", type=int, default=1,
                         help="update actor/alpha every N critic updates.")
+    parser.add_argument("--td3_actor_lr", type=float, default=3e-4,
+                        help="learning rate for TD3 actor optimizer.")
+    parser.add_argument("--td3_critic_lr", type=float, default=3e-4,
+                        help="learning rate for TD3 critic optimizers.")
+    parser.add_argument("--td3_buffer_size", type=int, default=200000,
+                        help="replay buffer capacity for TD3.")
+    parser.add_argument("--td3_batch_size", type=int, default=256,
+                        help="batch size for TD3 updates.")
+    parser.add_argument("--td3_learning_starts", type=int, default=10000,
+                        help="number of stored transitions before starting TD3 updates.")
+    parser.add_argument("--td3_train_interval", type=int, default=1,
+                        help="perform TD3 updates every N env steps.")
+    parser.add_argument("--td3_gradient_steps", type=int, default=1,
+                        help="number of gradient updates per TD3 training step.")
+    parser.add_argument("--td3_tau", type=float, default=0.005,
+                        help="soft update coefficient for TD3 target networks.")
+    parser.add_argument("--td3_policy_delay", type=int, default=2,
+                        help="update the TD3 actor and target networks every N critic updates.")
+    parser.add_argument("--td3_exploration_noise", type=float, default=0.1,
+                        help="stddev of Gaussian exploration noise added to TD3 actions during rollout.")
+    parser.add_argument("--td3_target_noise", type=float, default=0.2,
+                        help="stddev of Gaussian smoothing noise added to TD3 target actions.")
+    parser.add_argument("--td3_target_noise_clip", type=float, default=0.5,
+                        help="absolute clip applied to TD3 target action smoothing noise.")
 
     # run parameters
     parser.add_argument("--use_linear_lr_decay", action='store_true',
@@ -384,7 +428,7 @@ def get_config():
     parser.add_argument("--use_cosine_lr_decay", action='store_true',
                         default=False, help='use a cosine schedule on the learning rate')
     # save parameters
-    parser.add_argument("--save_interval", type=int, default=1, help="time duration between contiunous twice models saving.")
+    parser.add_argument("--save_interval", type=int, default=1_000_000, help="time duration between contiunous twice models saving.")
 
     # log parameters
     parser.add_argument("--log_interval", type=int, default=5, help="time duration between contiunous twice log printing.")

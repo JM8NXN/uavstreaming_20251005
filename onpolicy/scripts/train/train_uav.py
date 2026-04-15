@@ -150,6 +150,9 @@ def main(args):
     parser = get_config()
     all_args = parse_args(args, parser)
     is_value_based = all_args.algorithm_name in ("idqn", "dqn", "iqn", "cvar_dqn")
+    is_rainbow = all_args.algorithm_name == "rainbow"
+    is_rainbow_hybrid = all_args.algorithm_name == "rainbow_hybrid"
+    is_rmappo_td3_alloc = all_args.algorithm_name == "rmappo_td3_alloc"
     is_sac_discrete = all_args.algorithm_name == "sac_discrete"
     is_sac_continuous = all_args.algorithm_name == "sac_continuous"
     is_sac = is_sac_discrete or is_sac_continuous
@@ -179,12 +182,31 @@ def main(args):
     if uses_hier_runner:
         if int(all_args.link_candidate_count) < 1:
             raise ValueError("--link_candidate_count must be >= 1 when hierarchical UAV link candidates are enabled.")
-        if all_args.algorithm_name != "rmappo":
-            raise ValueError("Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo.")
+        if all_args.algorithm_name not in ("rmappo", "rainbow", "rainbow_hybrid", "rmappo_td3_alloc"):
+            raise ValueError(
+                "Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo, rainbow, rainbow_hybrid, or rmappo_td3_alloc."
+            )
         if _is_continuous_action_algorithm(all_args) or is_sac or is_value_based:
-            raise ValueError("Hierarchical UAV link/allocator training currently supports only discrete rmappo.")
+            raise ValueError("Hierarchical UAV link/allocator training currently supports only rmappo/rainbow variants.")
+        if is_rmappo_td3_alloc:
+            if not is_hier_link_mode:
+                raise ValueError("rmappo_td3_alloc requires a hierarchical link-selection mode such as rl_all.")
+            if all_args.time_allocation_mode != "dirichlet":
+                raise ValueError("rmappo_td3_alloc currently supports only --time_allocation_mode dirichlet.")
         all_args.use_centralized_V = False
-        if is_hier_link_mode:
+        if is_rainbow:
+            all_args.use_recurrent_policy = False
+            all_args.use_naive_recurrent_policy = False
+            link_stage_name = "Rainbow"
+        elif is_rainbow_hybrid:
+            all_args.use_recurrent_policy = True
+            all_args.use_naive_recurrent_policy = False
+            link_stage_name = "Rainbow+PPO"
+        elif is_rmappo_td3_alloc:
+            all_args.use_recurrent_policy = True
+            all_args.use_naive_recurrent_policy = False
+            link_stage_name = "MAPPO+TD3" if all_args.use_mappo_for_link_selection else "IPPO+TD3"
+        elif is_hier_link_mode:
             link_stage_name = "MAPPO" if all_args.use_mappo_for_link_selection else "IPPO"
         else:
             link_stage_name = "greedy"
@@ -194,6 +216,11 @@ def main(args):
         print("u are choosing to use rmappo, we set use_recurrent_policy to be True")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
+    elif is_rmappo_td3_alloc:
+        print("u are choosing rmappo_td3_alloc, using recurrent PPO for link/QP and TD3 for allocator.")
+        all_args.use_recurrent_policy = True
+        all_args.use_naive_recurrent_policy = False
+        all_args.use_centralized_V = False
     elif all_args.algorithm_name == "mappo":
         print("u are choosing to use mappo, we set use_recurrent_policy & use_naive_recurrent_policy to be False")
         all_args.use_recurrent_policy = False 
@@ -239,6 +266,20 @@ def main(args):
             f"[warn] DQN ignores --share_policy (received {all_args.share_policy}). "
             "Using fixed QP-shared policy (and allocator-separated policy for seq)."
         )
+    elif is_rainbow:
+        print("u are choosing rainbow, using independent noisy quantile Q-learning.")
+        all_args.use_recurrent_policy = False
+        all_args.use_naive_recurrent_policy = False
+        all_args.use_centralized_V = False
+        print(
+            f"[warn] Rainbow ignores --share_policy (received {all_args.share_policy}). "
+            "Using shared stage-wise value networks."
+        )
+    elif is_rainbow_hybrid:
+        print("u are choosing rainbow_hybrid, using Rainbow for link/QP and PPO for allocator.")
+        all_args.use_recurrent_policy = True
+        all_args.use_naive_recurrent_policy = False
+        all_args.use_centralized_V = False
     else:
         raise NotImplementedError
 
@@ -356,7 +397,7 @@ def main(args):
 
     # env init
     envs = make_train_env(all_args, env_cls)
-    eval_envs = make_eval_env(all_args, env_cls) if all_args.use_eval else None
+    eval_envs = make_eval_env(all_args, env_cls) if (all_args.use_eval or all_args.eval_only) else None
     num_agents = len(envs.action_space)
 
     action_space_names = [space.__class__.__name__ for space in envs.action_space]
@@ -364,6 +405,19 @@ def main(args):
         if not all(name in ("Discrete", "MultiDiscrete") for name in action_space_names):
             raise ValueError(
                 f"sac_discrete requires Discrete/MultiDiscrete action spaces, got {action_space_names}."
+            )
+    if is_rainbow:
+        if not all(name in ("Discrete", "MultiDiscrete") for name in action_space_names):
+            raise ValueError(
+                f"rainbow requires Discrete/MultiDiscrete action spaces, got {action_space_names}."
+            )
+    if is_rmappo_td3_alloc:
+        alloc_idx = int(all_args.num_agents)
+        if alloc_idx >= len(action_space_names):
+            raise ValueError("rmappo_td3_alloc could not locate the allocator action space.")
+        if action_space_names[alloc_idx] != "Box":
+            raise ValueError(
+                f"rmappo_td3_alloc requires a Box allocator action space, got {action_space_names[alloc_idx]}."
             )
     if is_sac_continuous:
         if not all(name == "Box" for name in action_space_names):
@@ -390,7 +444,15 @@ def main(args):
     }
 
     # run experiments
-    if is_value_based:
+    if is_rainbow:
+        if not uses_hier_runner:
+            raise ValueError("rainbow currently supports only hierarchical UAV link/allocator environments.")
+        from onpolicy.runner.rainbow.uav_rainbow_hier_runner import UAVRainbowHierRunner as Runner
+    elif is_rainbow_hybrid:
+        if not uses_hier_runner:
+            raise ValueError("rainbow_hybrid currently supports only hierarchical UAV link/allocator environments.")
+        from onpolicy.runner.rainbow.uav_rainbow_hybrid_runner import UAVRainbowHybridRunner as Runner
+    elif is_value_based:
         if all_args.algorithm_name in ("iqn", "cvar_dqn") and is_seq_mode:
             raise ValueError("iqn/cvar_dqn currently supports non-sequential environments only.")
 
@@ -405,6 +467,10 @@ def main(args):
             from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner as Runner
         else:
             from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
+    elif is_rmappo_td3_alloc:
+        if not uses_hier_runner:
+            raise ValueError("rmappo_td3_alloc currently supports only hierarchical UAV link/allocator environments.")
+        from onpolicy.runner.td3.uav_rmappo_td3_hier_runner import UAVRMAPPOTD3HierRunner as Runner
     elif uses_hier_runner:
         from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq as Runner
     elif is_seq_mode:

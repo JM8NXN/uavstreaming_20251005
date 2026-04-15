@@ -37,6 +37,38 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
     _ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS = (1.25, 1.50, 2.00, 2.50)
     _ALLOCATOR_L1_THRESHOLDS = (0.10, 0.20, 0.30)
 
+    @staticmethod
+    def _build_dirichlet_lattice_codebook(n_uavs, lattice_order, prior):
+        n_uavs = int(n_uavs)
+        lattice_order = max(1, int(lattice_order))
+        prior = max(0.0, float(prior))
+        compositions = []
+        current = np.zeros(n_uavs, dtype=np.int64)
+
+        def recurse(index, remaining):
+            if index == n_uavs - 1:
+                current[index] = remaining
+                compositions.append(current.copy())
+                return
+            for value in range(remaining + 1):
+                current[index] = value
+                recurse(index + 1, remaining - value)
+
+        recurse(0, lattice_order)
+        alpha = np.asarray(compositions, dtype=np.float64) + prior
+        alpha_sum = np.sum(alpha, axis=1, keepdims=True)
+        share = alpha / np.maximum(alpha_sum, np.finfo(np.float64).eps)
+
+        equal_share = np.full((1, n_uavs), 1.0 / float(max(n_uavs, 1)), dtype=np.float64)
+        if share.shape[0] == 0:
+            return equal_share
+
+        distance = np.sum(np.abs(share - equal_share), axis=1)
+        equal_idx = int(np.argmin(distance))
+        if equal_idx != 0:
+            share[[0, equal_idx]] = share[[equal_idx, 0]]
+        return share.astype(np.float32)
+
     def __init__(self, args, variant_spec: VariantSpec, **kwargs):
         super().__init__(args, variant_spec=variant_spec, **kwargs)
         _require_namespace_attrs(
@@ -62,6 +94,9 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES
         self.use_residual_allocator = self.time_allocation_mode in self._RESIDUAL_MODES
         self.use_dirichlet_allocator = self.time_allocation_mode in self._DIRICHLET_MODES
+        self.use_rainbow_dirichlet_codebook = bool(
+            self.use_dirichlet_allocator and getattr(args, "algorithm_name", "") == "rainbow"
+        )
         requested_statistical_reliability_obs = bool(
             getattr(args, "use_statistical_reliability_obs", False)
         )
@@ -148,13 +183,23 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
 
         alloc_obs_space = self._make_box_obs_space(alloc_obs_dim)
         if self.use_residual_allocator or self.use_dirichlet_allocator:
-            alloc_action_space = spaces.Box(
-                low=0.0,
-                high=1.0,
-                shape=(self.n_uavs,),
-                dtype=np.float32,
-            )
+            if self.use_rainbow_dirichlet_codebook:
+                self.dirichlet_action_codebook = self._build_dirichlet_lattice_codebook(
+                    self.n_uavs,
+                    getattr(args, "rainbow_dirichlet_lattice_order", 3),
+                    getattr(args, "rainbow_dirichlet_prior", 0.05),
+                )
+                alloc_action_space = spaces.Discrete(int(self.dirichlet_action_codebook.shape[0]))
+            else:
+                self.dirichlet_action_codebook = None
+                alloc_action_space = spaces.Box(
+                    low=0.0,
+                    high=1.0,
+                    shape=(self.n_uavs,),
+                    dtype=np.float32,
+                )
         else:
+            self.dirichlet_action_codebook = None
             alloc_action_space = spaces.MultiDiscrete([self.alpha_bins])
 
         self.observation_space = []
@@ -247,6 +292,13 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         return ((1.0 - self.residual_mix) * self._equal_share + self.residual_mix * tau_policy).astype(np.float64)
 
     def _share_from_allocator_action(self, allocator_action):
+        if self.dirichlet_action_codebook is not None:
+            idx_arr = np.asarray(allocator_action, dtype=np.int64).reshape(-1)
+            if idx_arr.size == 0:
+                return self._equal_share.copy()
+            idx = int(np.clip(idx_arr[0], 0, self.dirichlet_action_codebook.shape[0] - 1))
+            return np.asarray(self.dirichlet_action_codebook[idx], dtype=np.float64).copy()
+
         flat = np.asarray(allocator_action, dtype=np.float32).reshape(-1)
         if flat.size != self.n_uavs:
             return self._equal_share.copy()
@@ -500,22 +552,32 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         return np.asarray(self.allocation_share_last, dtype=np.float64) * np.asarray(self.selected_link_pred_std, dtype=np.float64)
 
     def _get_selected_geometry_features(self):
+        uav_idx = self._uav_indices
+        relay_partner = np.asarray(self.selected_link_partner, dtype=np.int64)
+        relay_flag = np.asarray(self.relay_actions, dtype=np.float64)
+        relay_active = relay_flag > 0.5
+
         direct_p2u = np.zeros(self.n_uavs, dtype=np.float64)
         direct_angle = np.zeros(self.n_uavs, dtype=np.float64)
-        relay_flag = self.relay_actions.astype(np.float64).copy()
+        direct_p2u[~relay_active] = (
+            np.asarray(self.p2u_distance[uav_idx, uav_idx], dtype=np.float64)[~relay_active] / self.scale_distance
+        )
+        direct_angle[~relay_active] = (
+            np.asarray(self.angles_deg[uav_idx, uav_idx], dtype=np.float64)[~relay_active] / self.scale_degree
+        )
+
         relay_p2u = np.zeros(self.n_uavs, dtype=np.float64)
         relay_u2u = np.zeros(self.n_uavs, dtype=np.float64)
         relay_angle = np.zeros(self.n_uavs, dtype=np.float64)
-
-        for uav_idx in range(self.n_uavs):
-            if relay_flag[uav_idx] > 0.5:
-                relay_uav = int(self.selected_link_partner[uav_idx])
-                relay_p2u[uav_idx] = self.p2u_distance[uav_idx, relay_uav] / self.scale_distance
-                relay_u2u[uav_idx] = self.u2u_distance[uav_idx, relay_uav] / self.scale_distance
-                relay_angle[uav_idx] = self.angles_deg[uav_idx, relay_uav] / self.scale_degree
-            else:
-                direct_p2u[uav_idx] = self.p2u_distance[uav_idx, uav_idx] / self.scale_distance
-                direct_angle[uav_idx] = self.angles_deg[uav_idx, uav_idx] / self.scale_degree
+        relay_p2u[relay_active] = (
+            np.asarray(self.p2u_distance[uav_idx, relay_partner], dtype=np.float64)[relay_active] / self.scale_distance
+        )
+        relay_u2u[relay_active] = (
+            np.asarray(self.u2u_distance[uav_idx, relay_partner], dtype=np.float64)[relay_active] / self.scale_distance
+        )
+        relay_angle[relay_active] = (
+            np.asarray(self.angles_deg[uav_idx, relay_partner], dtype=np.float64)[relay_active] / self.scale_degree
+        )
 
         return (
             direct_p2u,
@@ -726,12 +788,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._update_selected_reliability_features()
 
     def _apply_share_to_selected_links(self, share):
-        share = np.asarray(share, dtype=np.float64).copy()
+        share = np.asarray(share, dtype=np.float64)
         self._set_allocation_share(share)
-        self._link_capacity_pred_last = (share * self.selected_link_pred).astype(np.float64)
-        self._link_capacity_last = (share * self.selected_link_real).astype(np.float64)
-        self.total_transmission_rate_obs = self._link_capacity_pred_last.copy()
-        self.total_transmission_rate = self._link_capacity_last.copy()
+        np.multiply(share, self.selected_link_pred, out=self._link_capacity_pred_last)
+        np.multiply(share, self.selected_link_real, out=self._link_capacity_last)
+        self.total_transmission_rate_obs[:] = self._link_capacity_pred_last
+        self.total_transmission_rate[:] = self._link_capacity_last
 
     def _deterministic_share_from_mode(self):
         if self.share_mode == "alpha_fixed":
@@ -857,41 +919,39 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
 
     def _get_allocator_obs(self):
         components = [
-            self.selected_link_pred / self.scale_transmission_rate,
-            self.prev_quality_log_obs,
-            self.prev_stall_flag_obs,
+            np.stack(
+                [
+                    self.selected_link_pred / self.scale_transmission_rate,
+                    self.prev_quality_log_obs,
+                    self.prev_stall_flag_obs,
+                ],
+                axis=1,
+            )
         ]
         if self.use_selected_geometry_obs:
-            (
-                direct_p2u,
-                direct_angle,
-                relay_flag,
-                relay_p2u,
-                relay_u2u,
-                relay_angle,
-            ) = self._get_selected_geometry_features()
-            components.extend(
-                [
-                    direct_p2u,
-                    direct_angle,
-                    relay_flag,
-                    relay_p2u,
-                    relay_u2u,
-                    relay_angle,
-                ]
+            components.append(
+                np.stack(
+                    self._get_selected_geometry_features(),
+                    axis=1,
+                )
             )
         if self.use_statistical_reliability_obs:
-            components.extend(
-                [
-                    self.selected_link_current_los_flag,
-                    self.selected_link_pred_nlos_prob,
-                ]
-            )
+            reliability_components = [
+                self.selected_link_current_los_flag,
+                self.selected_link_pred_nlos_prob,
+            ]
             if self.use_reliability_std_obs:
-                components.append(
-                    self.selected_link_pred_std / self.scale_transmission_rate
+                reliability_components.insert(
+                    0,
+                    self.selected_link_pred_std / self.scale_transmission_rate,
                 )
-        return np.concatenate([np.asarray(x, dtype=np.float32).reshape(-1) for x in components], axis=0)
+            components.append(
+                np.stack(
+                    reliability_components,
+                    axis=1,
+                )
+            )
+        return np.concatenate(components, axis=1).astype(np.float32, copy=False).reshape(-1)
 
     def _reset_link_stage(self, seed=None):
         self._reset_episode_state(seed=seed)
@@ -1062,8 +1122,32 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         return obs
 
     def _get_qp_obs(self):
-        obs_list = [self._get_qp_obs_agent(i) for i in range(self.n_uavs)]
-        return np.asarray(obs_list, dtype=np.float32)
+        base_obs = super()._get_obs()
+        if not self.use_statistical_reliability_obs:
+            return base_obs
+
+        components = [base_obs]
+        if self.obs_mode != "full":
+            components.append(
+                np.asarray(self.relay_actions, dtype=np.float32).reshape(self.n_uavs, 1)
+            )
+
+        reliability_components = []
+        if self.use_reliability_std_obs:
+            reliability_components.append(
+                np.asarray(
+                    self._get_selected_throughput_std() / self.scale_transmission_rate,
+                    dtype=np.float32,
+                )
+            )
+        reliability_components.extend(
+            [
+                np.asarray(self.selected_link_current_los_flag, dtype=np.float32),
+                np.asarray(self.selected_link_pred_nlos_prob, dtype=np.float32),
+            ]
+        )
+        components.append(np.stack(reliability_components, axis=1))
+        return np.concatenate(components, axis=1).astype(np.float32, copy=False)
 
     def _placeholder_full_obs(self, stage_obs):
         full_obs = []
