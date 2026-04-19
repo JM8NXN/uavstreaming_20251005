@@ -97,12 +97,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.use_rainbow_dirichlet_codebook = bool(
             self.use_dirichlet_allocator and getattr(args, "algorithm_name", "") == "rainbow"
         )
-        requested_statistical_reliability_obs = bool(
-            getattr(args, "use_statistical_reliability_obs", False)
-        )
-        self.use_statistical_reliability_obs = (
-            self.use_residual_allocator or requested_statistical_reliability_obs
-        )
+        self.use_statistical_reliability_obs = True
         self.use_reliability_std_obs = False
         self.use_selected_geometry_obs = self.use_residual_allocator or self.use_dirichlet_allocator
         self.n_allocator_agents = 1 if self.use_allocator_stage else 0
@@ -1013,6 +1008,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._apply_share_to_selected_links(share)
         self._await_alloc_stage = False
         self._await_qp_stage = True
+        if self.use_statistical_reliability_obs:
+            return self._get_qp_obs()
         return super()._get_obs().astype(np.float32)
 
     def reset_allocator(self, seed=None):

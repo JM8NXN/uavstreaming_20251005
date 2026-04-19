@@ -10,7 +10,7 @@
 - 提案手法のリソース割当は `dirichlet` を用いる。
 - 以前は `residual_continuous` のように一部のリソースを固定寄りに扱う案も検討していたが、現方針では採用しない。
 - 現在の提案手法では、固定リソースを残さず、全リソースを RL によって決定する方針を採用する。
-- reliability observation は LoS flag と推定 NLoS 確率を主に使う。throughput/capacity の標準偏差特徴量は今後は使わない方針で、`disable_reliability_std_obs` は互換用の扱いに近い。
+- reliability observation は LoS flag と推定 NLoS 確率を標準で使う。throughput/capacity の標準偏差特徴量は使わない方針で固定する。
 
 ## 比較手法
 - リレーを禁止する手法: `relay_mode=off`

@@ -70,7 +70,7 @@ def _is_hier_link_mode(all_args):
 
 
 def _uses_hierarchical_allocator_env(all_args):
-    return _is_residual_allocator_mode(all_args)
+    return all_args.time_allocation_mode in HIER_ALLOCATOR_MODES
 
 
 def _uses_hierarchical_runner(all_args):

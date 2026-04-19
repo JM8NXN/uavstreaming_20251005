@@ -33,7 +33,6 @@ def _make_args(
     fixed_alpha=1.0,
     residual_mix=0.35,
     allocator_softmax_temp=1.0,
-    use_statistical_reliability_obs=False,
 ):
     return Namespace(
         time_allocation_mode=time_allocation_mode,
@@ -64,7 +63,6 @@ def _make_args(
         alpha_max=10.0,
         residual_mix=residual_mix,
         allocator_softmax_temp=allocator_softmax_temp,
-        use_statistical_reliability_obs=use_statistical_reliability_obs,
     )
 
 
@@ -321,7 +319,7 @@ def test_link_obs_matches_geometry():
     env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
     obs = env.reset_link()
 
-    assert obs.shape == (env.n_uavs, 11)
+    assert obs.shape == (env.n_uavs, 17)
     assert env.share_observation_space[0].shape == (env.n_uavs * env.link_obs_dim,)
     cand0 = int(env.relay_candidates[0, 0])
     cand1 = int(env.relay_candidates[0, 1])
@@ -338,6 +336,12 @@ def test_link_obs_matches_geometry():
             env.link_option_pred[0, 0] / env.scale_transmission_rate,
             env.link_option_pred[0, 1] / env.scale_transmission_rate,
             env.link_option_pred[0, 2] / env.scale_transmission_rate,
+            env.link_option_current_los_flag[0, 0],
+            env.link_option_current_los_flag[0, 1],
+            env.link_option_current_los_flag[0, 2],
+            env.link_option_pred_nlos_prob[0, 0],
+            env.link_option_pred_nlos_prob[0, 1],
+            env.link_option_pred_nlos_prob[0, 2],
         ],
         dtype=np.float32,
     )
@@ -356,11 +360,11 @@ def test_link_candidate_count_controls_obs_actions_and_stats():
     obs = env.reset_link()
 
     assert env.n_link_candidates == 3
-    assert env.link_obs_dim == 15
+    assert env.link_obs_dim == 23
     assert obs.shape == (env.n_uavs, env.link_obs_dim)
     assert env.action_space[0].n == 4
     assert np.allclose(
-        obs[0, -4:],
+        obs[0, 11:15],
         env.link_option_pred[0] / env.scale_transmission_rate,
     )
 
@@ -369,13 +373,12 @@ def test_link_candidate_count_controls_obs_actions_and_stats():
     assert "link_cand3_ratio" in stats
 
 
-def test_statistical_reliability_obs_can_be_enabled_for_dirichlet_topk():
+def test_statistical_reliability_obs_is_enabled_by_default_for_dirichlet_topk():
     env = UAVStreamLinkHierEnv(
         _make_args(
             tile_split_mode="split",
             time_allocation_mode="dirichlet",
             link_candidate_count=3,
-            use_statistical_reliability_obs=True,
         )
     )
     link_obs = env.reset_link()
@@ -396,7 +399,7 @@ def test_rl_all_uses_all_links_with_direct_flag_features():
     obs = env.reset_link()
 
     assert env.n_link_options == env.n_uavs
-    assert env.link_feature_dim == 5
+    assert env.link_feature_dim == 7
     assert env.link_obs_dim == env.n_uavs * env.link_feature_dim
     assert obs.shape == (env.n_uavs, env.link_obs_dim)
     assert env.action_space[0].n == env.n_uavs
@@ -407,10 +410,14 @@ def test_rl_all_uses_all_links_with_direct_flag_features():
     assert first_link[2] == pytest.approx(env.p2u_distance[0, 0] / env.scale_distance)
     assert first_link[3] == pytest.approx(env.angles_deg[0, 0] / env.scale_degree)
     assert first_link[4] == pytest.approx(env.link_option_pred[0, 0] / env.scale_transmission_rate)
+    assert first_link[5] == pytest.approx(env.link_option_current_los_flag[0, 0])
+    assert first_link[6] == pytest.approx(env.link_option_pred_nlos_prob[0, 0])
 
     second_link = obs[0, env.link_feature_dim:2 * env.link_feature_dim]
     assert second_link[0] == pytest.approx(0.0)
     assert second_link[1] == pytest.approx(env.u2u_distance[0, 1] / env.scale_distance)
+    assert second_link[5] == pytest.approx(env.link_option_current_los_flag[0, 1])
+    assert second_link[6] == pytest.approx(env.link_option_pred_nlos_prob[0, 1])
 
     _ = env.step_link(np.arange(env.n_uavs, dtype=np.int64).reshape(env.n_uavs, 1))
     stats = env.get_stats()
@@ -418,12 +425,11 @@ def test_rl_all_uses_all_links_with_direct_flag_features():
     assert stats["link_direct_ratio"] == pytest.approx(1.0 / env.episode_limit)
 
 
-def test_statistical_reliability_obs_can_be_enabled_for_dirichlet_rl_all():
+def test_statistical_reliability_obs_is_enabled_by_default_for_dirichlet_rl_all():
     args = _make_args(
         tile_split_mode="split",
         time_allocation_mode="dirichlet",
         num_agents=4,
-        use_statistical_reliability_obs=True,
     )
     args.link_selection_mode = "rl_all"
     env = UAVStreamLinkHierEnv(args)

@@ -577,10 +577,6 @@ def get_config():
         help="Expansion multiplier for the transformer allocator feed-forward block width.")
     parser.add_argument("--allocator_transformer_dropout", type=float, default=0.0,
         help="Dropout applied inside the transformer allocator actor.")
-    parser.add_argument("--use_statistical_reliability_obs", action="store_true", default=False,
-        help="Expose observable channel reliability features such as measured LoS flags and predicted NLoS probabilities in hierarchical link/QP observations.")
-    parser.add_argument("--disable_reliability_std_obs", action="store_true", default=False,
-        help="Deprecated compatibility flag; throughput/capacity standard deviation reliability features are always omitted.")
     parser.add_argument("--alpha_min", type=float, default=1.0,
         help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
     parser.add_argument("--alpha_bins", type=int, default=21,
