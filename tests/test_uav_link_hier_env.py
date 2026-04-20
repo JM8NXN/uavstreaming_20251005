@@ -1,3 +1,4 @@
+import copy
 import sys
 import types
 from argparse import Namespace
@@ -159,6 +160,56 @@ def _legacy_in_mask_for_uav(env, uav_index: int, width_horizon: int, width_v_upp
     phi_c = float(np.clip(phi_u, low, high))
     u, v = env._angles_to_uv(theta_u, phi_c)
     return _legacy_in_mask_from_uv(env, u, v, width_horizon, width_v_upper, width_v_lower)
+
+
+def _legacy_generate_ts_path(env, n_steps: int, speed: float = None) -> np.ndarray:
+    if speed is None:
+        speed = float(env.uav_speed_mps)
+
+    Lx = float(env.area_length)
+    Ly = float(env.area_width)
+
+    vertical = env._world_rng.random() < 0.5
+
+    if vertical:
+        x0 = env._world_rng.uniform(0.0, Lx)
+        if env._world_rng.random() < 0.5:
+            start = np.array([x0, 0.0], dtype=float)
+            dvec = np.array([0.0, 1.0], dtype=float)
+            max_len = Ly
+        else:
+            start = np.array([x0, Ly], dtype=float)
+            dvec = np.array([0.0, -1.0], dtype=float)
+            max_len = Ly
+    else:
+        y0 = env._world_rng.uniform(0.0, Ly)
+        if env._world_rng.random() < 0.5:
+            start = np.array([0.0, y0], dtype=float)
+            dvec = np.array([1.0, 0.0], dtype=float)
+            max_len = Lx
+        else:
+            start = np.array([Lx, y0], dtype=float)
+            dvec = np.array([-1.0, 0.0], dtype=float)
+            max_len = Lx
+
+    path = np.zeros((n_steps, 2), dtype=float)
+    if n_steps <= 0:
+        return path
+    path[0] = start
+
+    traveled = 0.0
+    for k in range(1, n_steps):
+        nxt = path[k - 1] + dvec * speed
+        traveled += speed
+        nxt[0] = np.clip(nxt[0], 0.0, Lx)
+        nxt[1] = np.clip(nxt[1], 0.0, Ly)
+        path[k] = nxt
+        if traveled >= max_len - 1e-9:
+            if k < n_steps - 1:
+                path[k + 1 :] = path[k]
+            break
+
+    return path
 
 
 def _legacy_tile_split_reference(env, actions):
@@ -476,6 +527,86 @@ def test_rect_specs_match_legacy_masks_and_overlap_counts():
             assert env._count_rect_overlap(in_rect, fov_rect) == int(legacy_in[legacy_fov].sum())
 
         env.step_qp(qp_actions)
+
+
+def test_tile_split_geometry_cache_matches_runtime_geometry():
+    env = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="dirichlet", num_agents=4)
+    )
+    env.reset_link(seed=31)
+
+    qp_action_seq = [
+        np.array([[2, 8, 0, 0, 0], [5, 3, 1, 2, 0], [4, 9, 7, 9, 1], [1, 6, 18, 4, 5]], dtype=np.int64),
+        np.array([[6, 2, 3, 1, 2], [8, 4, 6, 4, 4], [2, 7, 10, 0, 9], [4, 5, 17, 3, 2]], dtype=np.int64),
+    ]
+    link_actions = [[0] for _ in range(env.n_uavs)]
+    alloc_action = np.linspace(0.2, 0.8, env.n_uavs, dtype=np.float32)
+
+    for qp_actions in qp_action_seq:
+        env.step_link(link_actions)
+        env.step_allocator(alloc_action)
+
+        step_idx = env.steps
+        cached_centers = env._tile_split_in_center_uv_cache[step_idx]
+        cached_fov_rects = env._tile_split_fov_rect_cache[step_idx]
+        cached_overlap = env._tile_split_fov_overlap_counts(
+            step_idx,
+            qp_actions[:, 2],
+            qp_actions[:, 3],
+            qp_actions[:, 4],
+        )
+
+        for uav_index in range(env.n_uavs):
+            env._update_in_center_from_heading(uav_index)
+            assert np.allclose(
+                cached_centers[uav_index],
+                np.array([env._in_center_u, env._in_center_v], dtype=np.float64),
+            )
+            assert tuple(cached_fov_rects[uav_index]) == env._fov_rect_for_uav(uav_index)
+
+            legacy_in = _legacy_in_mask_for_uav(
+                env,
+                uav_index,
+                qp_actions[uav_index, 2],
+                qp_actions[uav_index, 3],
+                qp_actions[uav_index, 4],
+            )
+            legacy_fov = _legacy_generate_fov_matrix(env, uav_index)
+            assert int(cached_overlap[uav_index]) == int(legacy_in[legacy_fov].sum())
+
+        env.step_qp(qp_actions)
+
+
+def test_tile_split_geometry_cache_build_is_rng_pure():
+    env = UAVStreamLinkHierEnv(
+        _make_args(tile_split_mode="split", time_allocation_mode="dirichlet", num_agents=4)
+    )
+    env.reset_link(seed=53)
+
+    world_state = copy.deepcopy(env._world_rng.bit_generator.state)
+    channel_state = copy.deepcopy(env._channel_rng.bit_generator.state)
+    gaze_state = copy.deepcopy(env._gaze_rng.bit_generator.state)
+
+    env._build_tile_split_geometry_cache()
+
+    np.testing.assert_equal(env._world_rng.bit_generator.state, world_state)
+    np.testing.assert_equal(env._channel_rng.bit_generator.state, channel_state)
+    np.testing.assert_equal(env._gaze_rng.bit_generator.state, gaze_state)
+
+
+def test_generate_ts_path_matches_legacy_and_preserves_rng_progression():
+    args = _make_args(tile_split_mode="split", time_allocation_mode="dirichlet", num_agents=4)
+    env_new = UAVStreamLinkHierEnv(args)
+    env_old = UAVStreamLinkHierEnv(args)
+
+    env_new.seed(211)
+    env_old.seed(211)
+
+    path_new = env_new._generate_ts_path(n_steps=37, speed=env_new.uav_speed_mps)
+    path_old = _legacy_generate_ts_path(env_old, n_steps=37, speed=env_old.uav_speed_mps)
+
+    assert np.allclose(path_new, path_old)
+    np.testing.assert_equal(env_new._world_rng.bit_generator.state, env_old._world_rng.bit_generator.state)
 
 
 def test_tile_split_qoe_matches_legacy_reference_under_dirichlet():

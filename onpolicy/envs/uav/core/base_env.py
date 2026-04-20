@@ -383,6 +383,8 @@ class UAVStreamCoreEnv(gym.Env):
         self._gaze_theta_noise = np.zeros((self.episode_limit, self.n_uavs), dtype=np.float64)
         self._gaze_phi_mix = np.zeros((self.episode_limit, self.n_uavs), dtype=np.float64)
         self._gaze_phi_unit = np.zeros((self.episode_limit, self.n_uavs), dtype=np.float64)
+        self._tile_split_in_center_uv_cache = None
+        self._tile_split_fov_rect_cache = None
 
 
 
@@ -429,6 +431,53 @@ class UAVStreamCoreEnv(gym.Env):
         self._gaze_theta_noise = self._gaze_rng.standard_normal((self.episode_limit, self.n_uavs))
         self._gaze_phi_mix = self._gaze_rng.random((self.episode_limit, self.n_uavs))
         self._gaze_phi_unit = self._gaze_rng.random((self.episode_limit, self.n_uavs))
+
+    @staticmethod
+    def _heading_angles_from_velocity_array(velocities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        vel = np.asarray(velocities, dtype=np.float64)
+        vx = vel[:, 0]
+        vy = vel[:, 1]
+        vz = vel[:, 2]
+        theta = np.where(
+            (np.abs(vx) + np.abs(vy)) > 1e-12,
+            np.arctan2(vy, vx),
+            0.0,
+        )
+        horiz = np.sqrt(vx * vx + vy * vy)
+        phi = np.where(
+            (horiz + np.abs(vz)) > 1e-12,
+            np.arctan2(vz, horiz),
+            0.0,
+        )
+        return np.asarray(theta, dtype=np.float64), np.asarray(phi, dtype=np.float64)
+
+    def _in_center_uv_from_heading_angles(self, theta_u: float, phi_u: float) -> tuple[float, float]:
+        low = max(-math.pi / 2.0, float(phi_u + self.phi_S))
+        high = min(math.pi / 2.0, float(phi_u + self.phi_N))
+        phi_c = float(np.clip(phi_u, low, high))
+        return self._angles_to_uv(float(theta_u), phi_c)
+
+    def _fov_rect_from_heading_angles(self, theta_u: float, phi_u: float, step_idx: int, uav_index: int) -> tuple[int, int, int, int]:
+        theta_noise = float(self._gaze_theta_noise[step_idx, uav_index])
+        theta_p = self._wrap_angle_rad(float(theta_u + self.theta_sigma * theta_noise))
+
+        if float(self._gaze_phi_mix[step_idx, uav_index]) < self.p_phi:
+            phi_p = float(phi_u)
+        else:
+            mean_phi = float(phi_u + self.phi_bias)
+            std_phi = float(self.phi_sigma)
+            low = max(-math.pi / 2.0, float(phi_u + self.phi_S))
+            high = min(math.pi / 2.0, float(phi_u + self.phi_N))
+            phi_p = self._sample_trunc_normal_from_unit(
+                mean=mean_phi,
+                std=std_phi,
+                low=low,
+                high=high,
+                unit=float(self._gaze_phi_unit[step_idx, uav_index]),
+            )
+
+        u, v = self._angles_to_uv(theta_p, phi_p)
+        return self._fov_rect_from_uv(u, v)
 
     def _reset_episode_stats(self):
         self.steps = 0
@@ -515,6 +564,75 @@ class UAVStreamCoreEnv(gym.Env):
         self._init_shadowing()
         self._sync_prev_channel_state()
         self._prepare_episode_noise_tables()
+        self._build_tile_split_geometry_cache()
+
+    def _build_tile_split_geometry_cache(self):
+        self._tile_split_in_center_uv_cache = None
+        self._tile_split_fov_rect_cache = None
+        if self.encoding_mode == "single_qp":
+            return
+
+        n_steps = int(max(self.episode_limit, 0))
+        if n_steps <= 0:
+            self._tile_split_in_center_uv_cache = np.zeros((0, self.n_uavs, 2), dtype=np.float64)
+            self._tile_split_fov_rect_cache = np.zeros((0, self.n_uavs, 4), dtype=np.int16)
+            return
+
+        center_cache = np.zeros((n_steps, self.n_uavs, 2), dtype=np.float64)
+        fov_cache = np.zeros((n_steps, self.n_uavs, 4), dtype=np.int16)
+
+        sim_positions = self.uav_positions.copy()
+        sim_velocities = self.uav_velocities.copy()
+
+        if self.movement_mode == "sweep":
+            sim_sweep_dir_up = self.sweep_dir_up.copy()
+        else:
+            sim_hotspot_t_idx = int(self._hotspot_t_idx)
+
+        for step_idx in range(n_steps):
+            theta_u, phi_u = self._heading_angles_from_velocity_array(sim_velocities)
+            for uav_index in range(self.n_uavs):
+                center_cache[step_idx, uav_index] = self._in_center_uv_from_heading_angles(
+                    float(theta_u[uav_index]),
+                    float(phi_u[uav_index]),
+                )
+                fov_cache[step_idx, uav_index] = self._fov_rect_from_heading_angles(
+                    float(theta_u[uav_index]),
+                    float(phi_u[uav_index]),
+                    step_idx,
+                    uav_index,
+                )
+
+            if self.movement_mode == "sweep":
+                v_step = float(self.uav_speed_mps)
+                sim_positions[:, 0] = self.sweep_lane_x
+                sim_velocities[:, 0] = 0.0
+                sim_velocities[:, 1] = np.where(sim_sweep_dir_up, v_step, -v_step)
+                sim_velocities[:, 2] = 0.0
+                sim_positions += sim_velocities
+
+                hit_upper = sim_positions[:, 1] >= self.area_width
+                hit_lower = sim_positions[:, 1] <= 0.0
+                if np.any(hit_upper):
+                    sim_positions[hit_upper, 1] = float(self.area_width)
+                    sim_sweep_dir_up[hit_upper] = False
+                if np.any(hit_lower):
+                    sim_positions[hit_lower, 1] = 0.0
+                    sim_sweep_dir_up[hit_lower] = True
+            else:
+                next_idx = min(sim_hotspot_t_idx + 1, self.hotspot_traj.shape[0] - 1)
+                old_pos_xy = sim_positions[:, :2].copy()
+                new_pos_xy = self.hotspot_traj[next_idx, :, :]
+                sim_positions[:, 0] = new_pos_xy[:, 0]
+                sim_positions[:, 1] = new_pos_xy[:, 1]
+                delta = new_pos_xy - old_pos_xy
+                sim_velocities[:, 0] = delta[:, 0] / self.delta_t
+                sim_velocities[:, 1] = delta[:, 1] / self.delta_t
+                sim_velocities[:, 2] = 0.0
+                sim_hotspot_t_idx = next_idx
+
+        self._tile_split_in_center_uv_cache = center_cache
+        self._tile_split_fov_rect_cache = fov_cache
 
     def reset(self, seed=None):
         self._reset_episode_state(seed=seed)
@@ -617,56 +735,52 @@ class UAVStreamCoreEnv(gym.Env):
                 self.prev_stall_flag_obs[stall] = 1.0
                 self.prev_quality_log_obs[stall] = 0.0
 
-            success_indices = np.flatnonzero(~stall)
-            self.stats_n_sent_tiles += int(success_indices.size)
+            success = ~stall
+            self.stats_n_sent_tiles += int(np.count_nonzero(success))
             den = float(max(fov_tile_count, 1))
             log_tile_in = self._log_tile_over_ref[idx_in]
             log_tile_out = self._log_tile_over_ref[idx_out]
 
-            for uav_index in success_indices:
-                self._update_in_center_from_heading(uav_index)
-                in_rect = self._current_in_rect(
-                    self.width_horizon[uav_index],
-                    self.width_vertical_upper[uav_index],
-                    self.width_vertical_lower[uav_index],
-                )
-                fov_rect = self._fov_rect_for_uav(uav_index)
-                n_fov_in = self._count_rect_overlap(in_rect, fov_rect)
+            if np.any(success):
+                step_idx = min(max(int(self.steps), 0), max(self.episode_limit - 1, 0))
+                n_fov_in = self._tile_split_fov_overlap_counts(
+                    step_idx,
+                    self.width_horizon,
+                    self.width_vertical_upper,
+                    self.width_vertical_lower,
+                ).astype(np.float64, copy=False)
                 p = n_fov_in / den
-
-                br_tile_in_bps = float(br_tile_in[uav_index])
-                br_tile_out_bps = float(br_tile_out[uav_index])
                 current_bitrate_mean = (
-                    n_fov_in * br_tile_in_bps + (fov_tile_count - n_fov_in) * br_tile_out_bps
+                    n_fov_in * br_tile_in + (fov_tile_count - n_fov_in) * br_tile_out
                 ) / den
+                util = np.log(current_bitrate_mean / self.reference_bitrate)
 
-                self.stats_fov_in_ratio_sum += p
-                self.stats_fov_in_ratio_cnt += 1
+                self.stats_fov_in_ratio_sum += float(np.sum(p[success]))
+                self.stats_fov_in_ratio_cnt += int(np.count_nonzero(success))
 
-                util = float(np.log(current_bitrate_mean / self.reference_bitrate))
-                self.reward[uav_index] += util * self.weight_utility_reward
-                self.stats_bitrate_reward += util * self.weight_utility_reward
+                reward_gain = util * self.weight_utility_reward
+                self.reward[success] += reward_gain[success]
+                self.stats_bitrate_reward += float(np.sum(reward_gain[success]))
 
-                prev_q = float(self.prev_quality_log_obs[uav_index])
-                prev_stalled = bool(self.prev_stall_flag_obs[uav_index] > 0.5)
-                if (not prev_stalled) and (self.weight_temporal_jitter > 0.0):
-                    temp_pen = abs(util - prev_q) * self.weight_temporal_jitter
-                    self.reward[uav_index] -= temp_pen
-                    self.stats_temporal_jitter_penalty += temp_pen
+                if self.weight_temporal_jitter > 0.0:
+                    prev_q = self.prev_quality_log_obs[success]
+                    prev_stalled = self.prev_stall_flag_obs[success] > 0.5
+                    temp_pen = np.abs(util[success] - prev_q) * self.weight_temporal_jitter
+                    temp_pen[prev_stalled] = 0.0
+                    self.reward[success] -= temp_pen
+                    self.stats_temporal_jitter_penalty += float(np.sum(temp_pen))
 
-                self.prev_quality_log_obs[uav_index] = util
-                self.prev_stall_flag_obs[uav_index] = 0.0
+                self.prev_quality_log_obs[success] = util[success]
+                self.prev_stall_flag_obs[success] = 0.0
 
-                a = float(log_tile_in[uav_index])
-                b = float(log_tile_out[uav_index])
-                mean_log = p * a + (1.0 - p) * b
-                var_log = p * (a * a) + (1.0 - p) * (b * b) - mean_log * mean_log
-                var_log = max(0.0, float(var_log))
+                mean_log = p * log_tile_in + (1.0 - p) * log_tile_out
+                var_log = p * np.square(log_tile_in) + (1.0 - p) * np.square(log_tile_out) - np.square(mean_log)
+                var_log = np.maximum(var_log, 0.0)
                 spc_pen = var_log * self.weight_spatial_jitter_penalty
-                self.reward[uav_index] -= spc_pen
-                self.stats_spatial_jitter_penalty += spc_pen
+                self.reward[success] -= spc_pen[success]
+                self.stats_spatial_jitter_penalty += float(np.sum(spc_pen[success]))
 
-                self.previous_fov_bitrate_mean[uav_index] = current_bitrate_mean
+                self.previous_fov_bitrate_mean[success] = current_bitrate_mean[success]
 
         if self.shared_reward == True:
             reward_mean = np.mean(self.reward)
@@ -1100,26 +1214,14 @@ class UAVStreamCoreEnv(gym.Env):
                 dvec  = np.array([-1.0, 0.0], dtype=float) # left
                 max_len = Lx
 
-        path = np.zeros((n_steps, 2), dtype=float)
-        path[0] = start
+        if n_steps <= 0:
+            return np.zeros((0, 2), dtype=float)
 
-        traveled = 0.0
-        for k in range(1, n_steps):
-            nxt = path[k-1] + dvec * speed
-            traveled += speed
-
-            # clip into bounds
-            nxt[0] = np.clip(nxt[0], 0.0, Lx)
-            nxt[1] = np.clip(nxt[1], 0.0, Ly)
-            path[k] = nxt
-
-            # if reached (or exceeded) opposite boundary, stay there
-            if traveled >= max_len - 1e-9:
-                if k < n_steps - 1:
-                    path[k+1:] = path[k]
-                break
-
-        return path
+        distances = np.minimum(np.arange(n_steps, dtype=np.float64) * float(speed), float(max_len))
+        path = start[None, :] + distances[:, None] * dvec[None, :]
+        path[:, 0] = np.clip(path[:, 0], 0.0, Lx)
+        path[:, 1] = np.clip(path[:, 1], 0.0, Ly)
+        return np.asarray(path, dtype=float)
 
     def _generate_90deg_contour_path(self, start: np.ndarray,
                                      n_steps: int,
@@ -1238,18 +1340,18 @@ class UAVStreamCoreEnv(gym.Env):
             path2d = None
             center = None
 
-            for _ in range(max_trials):
-                if ptype == "ES":
+            if ptype == "TS":
+                # TS is axis-aligned from a boundary to the opposite boundary, so it is always in bounds.
+                path2d = self._generate_ts_path(n_steps=n_steps, speed=self.uav_speed_mps)
+                center = path2d[0].copy()
+            else:
+                for _ in range(max_trials):
                     center = self._sample_hotspot_center("ES")
                     path2d = self._generate_es_path(center, n_steps=n_steps)
-                else:
-                    # TS does not need a "center"; start is on boundary
-                    path2d = self._generate_ts_path(n_steps=n_steps, speed=self.uav_speed_mps)
-                    center = path2d[0].copy()
 
-                if self._hotspot_in_bounds(path2d):
-                    break
-                path2d = None
+                    if self._hotspot_in_bounds(path2d):
+                        break
+                    path2d = None
 
             if path2d is None:
                 # Fallback: stay at center
@@ -1449,27 +1551,7 @@ class UAVStreamCoreEnv(gym.Env):
     def _fov_rect_for_uav(self, uav_index: int) -> tuple[int, int, int, int]:
         theta_u, phi_u = self._uav_heading_angles_rad(uav_index)
         step_idx = min(max(int(self.steps), 0), max(self.episode_limit - 1, 0))
-
-        theta_noise = float(self._gaze_theta_noise[step_idx, uav_index])
-        theta_p = self._wrap_angle_rad(float(theta_u + self.theta_sigma * theta_noise))
-
-        if float(self._gaze_phi_mix[step_idx, uav_index]) < self.p_phi:
-            phi_p = float(phi_u)
-        else:
-            mean_phi = float(phi_u + self.phi_bias)
-            std_phi = float(self.phi_sigma)
-            low = max(-math.pi / 2.0, float(phi_u + self.phi_S))
-            high = min(math.pi / 2.0, float(phi_u + self.phi_N))
-            phi_p = self._sample_trunc_normal_from_unit(
-                mean=mean_phi,
-                std=std_phi,
-                low=low,
-                high=high,
-                unit=float(self._gaze_phi_unit[step_idx, uav_index]),
-            )
-
-        u, v = self._angles_to_uv(theta_p, phi_p)
-        return self._fov_rect_from_uv(u, v)
+        return self._fov_rect_from_heading_angles(theta_u, phi_u, step_idx, uav_index)
 
     def _count_rect_overlap(self, rect_a: tuple[int, int, int, int], rect_b: tuple[int, int, int, int]) -> int:
         row_a, nrows_a, col_a, ncols_a = rect_a
@@ -1526,13 +1608,7 @@ class UAVStreamCoreEnv(gym.Env):
     def _update_in_center_from_heading(self, uav_index: int) -> None:
         # Use UAV heading itself as the allocation center (NOT the gaze expectation).
         theta_u, phi_u = self._uav_heading_angles_rad(uav_index)
-
-        # Optional safety: keep vertical center within scan limits (no wrap).
-        low  = max(-math.pi / 2.0, float(phi_u + self.phi_S))
-        high = min( math.pi / 2.0, float(phi_u + self.phi_N))
-        phi_c = float(np.clip(phi_u, low, high))
-
-        u, v = self._angles_to_uv(theta_u, phi_c)
+        u, v = self._in_center_uv_from_heading_angles(theta_u, phi_u)
         self._in_center_u = u
         self._in_center_v = v
 
@@ -1632,6 +1708,122 @@ class UAVStreamCoreEnv(gym.Env):
         u = (self._in_center_u % 1.0)
         v = min(max(self._in_center_v, 0.0), 1.0)
         return self._in_rect_from_uv(u, v, width_horizon, width_v_upper, width_v_lower)
+
+    def _current_in_rects_from_cache(self, step_idx, width_horizon, width_v_upper, width_v_lower):
+        if self._tile_split_in_center_uv_cache is None:
+            return None
+
+        centers = np.asarray(self._tile_split_in_center_uv_cache[step_idx], dtype=np.float64)
+        width_h = np.asarray(width_horizon, dtype=np.int64)
+        width_u = np.asarray(width_v_upper, dtype=np.int64)
+        width_l = np.asarray(width_v_lower, dtype=np.int64)
+
+        M = self.m_tiles
+        N = self.n_tiles
+
+        ncols = np.where(width_h <= 0, 1, np.minimum(2 * width_h, N)).astype(np.int64, copy=False)
+        left_tiles = ncols // 2
+        tile_centered_h = width_h <= 0
+
+        vspan = width_u + width_l
+        nrows = np.where(vspan <= 0, 1, np.minimum(vspan, M)).astype(np.int64, copy=False)
+        up_tiles = np.minimum(width_u, nrows).astype(np.int64, copy=False)
+        tile_centered_v = vspan <= 0
+
+        u = np.mod(centers[:, 0], 1.0)
+        v = np.clip(centers[:, 1], 0.0, 1.0)
+        u0 = np.where(
+            tile_centered_h,
+            np.mod(u - 0.5 * (1.0 / N), 1.0),
+            np.mod(u - (left_tiles / float(N)), 1.0),
+        )
+        v0 = np.where(
+            tile_centered_v,
+            v - 0.5 * (1.0 / M),
+            v - (up_tiles / float(M)),
+        )
+        dv = nrows / float(M)
+        v0 = np.minimum(np.maximum(0.0, v0), 1.0 - dv)
+
+        c_start = np.floor((u0 + self.eps) * N).astype(np.int64) % N
+        r_start = np.floor((v0 + self.eps) * M).astype(np.int64)
+        r_start = np.minimum(np.maximum(r_start, 0), M - nrows)
+        return (
+            r_start.astype(np.int64, copy=False),
+            nrows,
+            c_start.astype(np.int64, copy=False),
+            ncols,
+        )
+
+    @staticmethod
+    def _interval_overlap_len_vectorized(start_a, len_a, start_b, len_b):
+        start_a = np.asarray(start_a, dtype=np.int64)
+        len_a = np.asarray(len_a, dtype=np.int64)
+        start_b = np.asarray(start_b, dtype=np.int64)
+        len_b = np.asarray(len_b, dtype=np.int64)
+        end_a = start_a + len_a
+        end_b = start_b + len_b
+        return np.maximum(0, np.minimum(end_a, end_b) - np.maximum(start_a, start_b))
+
+    @staticmethod
+    def _wrapped_interval_segments_vectorized(start, length, size):
+        start = np.asarray(start, dtype=np.int64)
+        length = np.asarray(length, dtype=np.int64)
+        size = int(size)
+
+        full_cover = length >= size
+        wrapped_start = np.mod(start, size)
+        end = wrapped_start + length
+        wraps = (~full_cover) & (end > size)
+
+        seg1_start = np.where(full_cover, 0, wrapped_start)
+        seg1_len = np.where(full_cover, size, np.where(wraps, size - wrapped_start, length))
+        seg2_start = np.zeros_like(seg1_start)
+        seg2_len = np.where(wraps, end - size, 0)
+        return seg1_start, seg1_len, seg2_start, seg2_len
+
+    def _count_rect_overlap_vectorized(self, rect_a, rect_b):
+        row_a, nrows_a, col_a, ncols_a = rect_a
+        row_b, nrows_b, col_b, ncols_b = rect_b
+
+        row_overlap = self._interval_overlap_len_vectorized(row_a, nrows_a, row_b, nrows_b)
+        if not np.any(row_overlap > 0):
+            return np.zeros_like(row_overlap, dtype=np.int64)
+
+        a1_start, a1_len, a2_start, a2_len = self._wrapped_interval_segments_vectorized(col_a, ncols_a, self.n_tiles)
+        b1_start, b1_len, b2_start, b2_len = self._wrapped_interval_segments_vectorized(col_b, ncols_b, self.n_tiles)
+
+        col_overlap = (
+            self._interval_overlap_len_vectorized(a1_start, a1_len, b1_start, b1_len)
+            + self._interval_overlap_len_vectorized(a1_start, a1_len, b2_start, b2_len)
+            + self._interval_overlap_len_vectorized(a2_start, a2_len, b1_start, b1_len)
+            + self._interval_overlap_len_vectorized(a2_start, a2_len, b2_start, b2_len)
+        )
+        return row_overlap.astype(np.int64, copy=False) * col_overlap.astype(np.int64, copy=False)
+
+    def _tile_split_fov_overlap_counts(self, step_idx, width_horizon, width_v_upper, width_v_lower):
+        rect_a = self._current_in_rects_from_cache(step_idx, width_horizon, width_v_upper, width_v_lower)
+        if rect_a is None or self._tile_split_fov_rect_cache is None:
+            overlap = np.zeros(self.n_uavs, dtype=np.int64)
+            for uav_index in range(self.n_uavs):
+                self._update_in_center_from_heading(uav_index)
+                in_rect = self._current_in_rect(
+                    width_horizon[uav_index],
+                    width_v_upper[uav_index],
+                    width_v_lower[uav_index],
+                )
+                fov_rect = self._fov_rect_for_uav(uav_index)
+                overlap[uav_index] = self._count_rect_overlap(in_rect, fov_rect)
+            return overlap
+
+        fov_rect = np.asarray(self._tile_split_fov_rect_cache[step_idx], dtype=np.int64)
+        rect_b = (
+            fov_rect[:, 0],
+            fov_rect[:, 1],
+            fov_rect[:, 2],
+            fov_rect[:, 3],
+        )
+        return self._count_rect_overlap_vectorized(rect_a, rect_b)
 
     def get_in_out_masks(self, width_horizon, width_v_upper, width_v_lower, wrap_horizontal=True):
         # center is the expected mean you already compute in _update_in_center_from_heading
