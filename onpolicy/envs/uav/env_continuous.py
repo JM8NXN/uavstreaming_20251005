@@ -42,8 +42,8 @@ class UAVStreamContEnv(UAVStreamCoreEnv):
         mapped[:, 0] = self._map_unit_to_index(arr[:, 0], self.n_qp_in_actions)
         mapped[:, 1] = self._map_unit_to_index(arr[:, 1], self.n_qp_out_actions)
         mapped[:, 2] = self._map_unit_to_index(arr[:, 2], self.n_width_horizon)
-        mapped[:, 3] = self._map_unit_to_index(arr[:, 3], self.n_width_vertical_north)
-        mapped[:, 4] = self._map_unit_to_index(arr[:, 4], self.n_width_vertical_south)
+        mapped[:, 3] = self._map_unit_to_index(arr[:, 3], self.n_width_vertical_upper)
+        mapped[:, 4] = self._map_unit_to_index(arr[:, 4], self.n_width_vertical_lower)
         return mapped
 
     def step(self, actions):

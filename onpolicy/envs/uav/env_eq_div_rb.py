@@ -144,8 +144,8 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
 
         self.theta_H = np.deg2rad(float(getattr(args, "theta_H_deg", 100.0)))  # [rad]
         phi_S_mag = float(getattr(args, "phi_S_deg", 70.0))
-        self.phi_S = -np.deg2rad(abs(phi_S_mag))  # south is negative, φS ∈ [-π/2, 0]
-        self.phi_N =  np.deg2rad(float(getattr(args, "phi_N_deg", 10.0)))      # north is positive
+        self.phi_S = -np.deg2rad(abs(phi_S_mag))  # lower is negative, φS ∈ [-π/2, 0]
+        self.phi_N =  np.deg2rad(float(getattr(args, "phi_N_deg", 10.0)))      # upper is positive
 
         # Mixture probability in Eq.(6): P(vertical follows heading exactly)
         self.p_phi = 0.2
@@ -195,22 +195,22 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
             )
             for _ in range(self.n_uavs)
         ]
-        self.width_vertical_north = np.zeros(self.n_uavs, dtype=int)
-        self.width_vertical_south = np.zeros(self.n_uavs, dtype=int)  
+        self.width_vertical_upper = np.zeros(self.n_uavs, dtype=int)
+        self.width_vertical_lower = np.zeros(self.n_uavs, dtype=int)  
 
         M = self.m_tiles
         N = self.n_tiles
         self.n_width_horizon = N // 2 + 1         # wh=0..N//2
-        self.n_width_vertical_north = M // 2 + 1       # wn=0..M
-        self.n_width_vertical_south = M // 2 + 1       # ws=0..M
+        self.n_width_vertical_upper = M // 2 + 1       # wn=0..M
+        self.n_width_vertical_lower = M // 2 + 1       # ws=0..M
 
         self.action_space = [
             spaces.MultiDiscrete([
                 self.n_qp_in_actions,
                 self.n_qp_out_actions,
                 self.n_width_horizon,
-                self.n_width_vertical_north,
-                self.n_width_vertical_south
+                self.n_width_vertical_upper,
+                self.n_width_vertical_lower
             ])
             for _ in range(self.n_uavs)
         ]
@@ -284,8 +284,8 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
         self.stats_spatial_jitter_penalty = 0
         self.stats_stall_penalty = 0
         self.stats_horizon_action = 0
-        self.stats_vertical_north_action = 0
-        self.stats_vertical_south_action = 0
+        self.stats_vertical_upper_action = 0
+        self.stats_vertical_lower_action = 0
         # self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]
         # self.u_peak = np.zeros(self.n_uavs)
 
@@ -376,15 +376,15 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
             self.qp_in[uav_index]  = int(actions[uav_index][0]) + self.qp_min
             self.qp_out[uav_index] = int(actions[uav_index][1]) + self.qp_min
             self.width_horizon[uav_index]        = int(actions[uav_index][2])
-            self.width_vertical_north[uav_index] = int(actions[uav_index][3])
-            self.width_vertical_south[uav_index] = int(actions[uav_index][4])
+            self.width_vertical_upper[uav_index] = int(actions[uav_index][3])
+            self.width_vertical_lower[uav_index] = int(actions[uav_index][4])
 
             
             self.stats_in_qp       += self.qp_in[uav_index]
             self.stats_out_qp      += self.qp_out[uav_index]
             self.stats_horizon_action   += self.width_horizon[uav_index]
-            self.stats_vertical_north_action += self.width_vertical_north[uav_index]
-            self.stats_vertical_south_action += self.width_vertical_south[uav_index]
+            self.stats_vertical_upper_action += self.width_vertical_upper[uav_index]
+            self.stats_vertical_lower_action += self.width_vertical_lower[uav_index]
 
             if self.qp_in[uav_index] == self.qp_out[uav_index]:
                 self.stats_in_out_same += 1
@@ -393,8 +393,8 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
 
             in_mask, out_mask = self.get_in_out_masks(
                 self.width_horizon[uav_index],
-                self.width_vertical_north[uav_index],
-                self.width_vertical_south[uav_index],
+                self.width_vertical_upper[uav_index],
+                self.width_vertical_lower[uav_index],
                 wrap_horizontal=True
             )
             n_tiles_in  = int(in_mask.sum())
@@ -1328,8 +1328,8 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
         u: float,
         v: float,
         width_horizon: int,
-        width_v_north: int,
-        width_v_south: int,
+        width_v_upper: int,
+        width_v_lower: int,
     ) -> np.ndarray:
         """
         Build in-mask centered at heading direction in (u,v).
@@ -1340,8 +1340,8 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
         """
         M, N = self.m_tiles, self.n_tiles
         wh = int(width_horizon)
-        wn = int(width_v_north)
-        ws = int(width_v_south)
+        wn = int(width_v_upper)
+        ws = int(width_v_lower)
 
         # --- decide window sizes in tiles
         if wh <= 0:
@@ -1391,13 +1391,13 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
         mask[np.ix_(rows, cols)] = True
         return mask
 
-    def get_in_out_masks(self, width_horizon, width_v_north, width_v_south, wrap_horizontal=True):
+    def get_in_out_masks(self, width_horizon, width_v_upper, width_v_lower, wrap_horizontal=True):
         # center is the expected mean you already compute in _update_in_center_from_heading
         # so convert that mean angles to (u,v) once and store, or recompute here.
         u = (self._in_center_u % 1.0)
         v = min(max(self._in_center_v, 0.0), 1.0)
 
-        in_mask = self._compute_in_mask(u, v, width_horizon, width_v_north, width_v_south)
+        in_mask = self._compute_in_mask(u, v, width_horizon, width_v_upper, width_v_lower)
         out_mask = ~in_mask
         return in_mask, out_mask
 
@@ -1477,8 +1477,8 @@ class UAVStreamEqualDivisionRBEnv(gym.Env):
             "in_out_same"               : normalize(self.stats_in_out_same),
             "fov_in_ratio_success"      : fov_in_ratio_success,
             "width_horizon"             : normalize(self.stats_horizon_action),
-            "width_north"               : normalize(self.stats_vertical_north_action),
-            "width_south"               : normalize(self.stats_vertical_south_action),
+            "width_upper"               : normalize(self.stats_vertical_upper_action),
+            "width_lower"               : normalize(self.stats_vertical_lower_action),
             "sent_completion_count"     : normalize(self.stats_n_sent_tiles),
             "bitrate_reward"            : normalize(self.stats_bitrate_reward),
             "spatial_jitter_penalty"    : normalize(self.stats_spatial_jitter_penalty),

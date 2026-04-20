@@ -288,7 +288,7 @@ class UAVRunner(Runner):
 
         for agent_id, lst in enumerate(idv_lists):
             if lst:
-                eval_env_infos[f"eval_agent{agent_id}/reward"] = [float(np.mean(lst))]
+                eval_env_infos[f"eval_agents/agent{agent_id}/reward"] = [float(np.mean(lst))]
 
         # ⑤ ログとコンソール出力 -------------------------------------------
         print(f"eval average episode rewards is {eval_avg_ep_reward}")

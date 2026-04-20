@@ -271,7 +271,7 @@ class UAVSACRunner:
         }
 
         for agent_id in range(self.num_agents):
-            eval_info[f"eval_agent{agent_id}/reward"] = [float(np.mean(stacked_returns[:, agent_id]))]
+            eval_info[f"eval_agents/agent{agent_id}/reward"] = [float(np.mean(stacked_returns[:, agent_id]))]
             print(
                 "eval average episode rewards of agent%i: %s"
                 % (agent_id, str(float(np.mean(stacked_returns[:, agent_id]))))

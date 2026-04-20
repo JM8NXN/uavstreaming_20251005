@@ -4,7 +4,7 @@ This repository contains a multi-agent UAV video-streaming environment and train
 
 For the UAV experiments, the wireless resource model is intentionally abstracted as an OFDMA-based share-relaxed model: each step uses a frequency-flat effective link over the total bandwidth, and the scheduler allocates continuous orthogonal resource shares over the bandwidth-time resource without explicit RB-level scheduling or frequency selectivity.
 
-The main training entrypoint is [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py). The repository supports `equal`, `maxmin`, and `dirichlet` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_score`. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
+The main training entrypoint is [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py). The repository supports `equal`, `maxmin`, and `dirichlet` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical link selection via `rl_score`. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
 
 This repository is adapted from the MAPPO/on-policy codebase and extended for UAV streaming experiments.
 
@@ -12,7 +12,7 @@ This repository is adapted from the MAPPO/on-policy codebase and extended for UA
 
 - UAV streaming environment variants under [onpolicy/envs/uav](onpolicy/envs/uav)
 - On-policy and off-policy training support through [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py)
-- Hierarchical all-link relay scoring via `rl_score`
+- Hierarchical all-link relay scoring via `linkscore` (`rl_score`)
 - Unit tests for the link scheduler and hierarchical link environment
 
 ## Repository layout

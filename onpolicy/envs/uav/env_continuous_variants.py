@@ -26,8 +26,8 @@ class _ContinuousActionMixin:
             int(self.n_qp_in_actions),
             int(self.n_qp_out_actions),
             int(self.n_width_horizon),
-            int(self.n_width_vertical_north),
-            int(self.n_width_vertical_south),
+            int(self.n_width_vertical_upper),
+            int(self.n_width_vertical_lower),
         ]
 
     def _set_continuous_action_space(self):

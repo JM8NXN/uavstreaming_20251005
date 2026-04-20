@@ -939,9 +939,19 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
     def get_stats(self):
         stats = dict(super().get_stats())
         denom = float(max(self.episode_limit * self.n_uavs, 1))
+        partner_counts = self.stats_link_action_counts.astype(np.float64, copy=False)
+        partner_prob = partner_counts / denom
+        positive_prob = partner_prob[partner_prob > 0.0]
+
         stats["link_direct_ratio"] = float(self.stats_link_direct_count) / denom
-        for partner_idx in range(self.n_link_options):
-            stats[f"link_partner{partner_idx}_ratio"] = float(self.stats_link_action_counts[partner_idx]) / denom
+        stats["link_relay_ratio"] = 1.0 - stats["link_direct_ratio"]
+        stats["link_partner_top1_ratio"] = float(np.max(partner_prob)) if partner_prob.size > 0 else 0.0
+        stats["link_partner_used_ratio"] = float(np.mean(partner_counts > 0.0)) if partner_counts.size > 0 else 0.0
+        if positive_prob.size > 0 and self.n_link_options > 1:
+            entropy = -float(np.sum(positive_prob * np.log(positive_prob)))
+            stats["link_partner_entropy"] = entropy / float(np.log(self.n_link_options))
+        else:
+            stats["link_partner_entropy"] = 0.0
         stats["link_greedy_match_ratio"] = float(self.stats_link_greedy_match) / denom
         if self.use_allocator_stage:
             stats["allocator_reward"] = self.stats_allocator_reward / float(max(self.steps, 1))

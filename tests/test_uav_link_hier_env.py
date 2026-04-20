@@ -106,11 +106,11 @@ def _legacy_generate_fov_matrix(env, uav_index: int) -> np.ndarray:
     return _legacy_fov_mask_from_uv(env, u, v)
 
 
-def _legacy_in_mask_from_uv(env, u: float, v: float, width_horizon: int, width_v_north: int, width_v_south: int):
+def _legacy_in_mask_from_uv(env, u: float, v: float, width_horizon: int, width_v_upper: int, width_v_lower: int):
     M, N = env.m_tiles, env.n_tiles
     wh = int(width_horizon)
-    wn = int(width_v_north)
-    ws = int(width_v_south)
+    wn = int(width_v_upper)
+    ws = int(width_v_lower)
 
     if wh <= 0:
         ncols = 1
@@ -152,13 +152,13 @@ def _legacy_in_mask_from_uv(env, u: float, v: float, width_horizon: int, width_v
     return mask
 
 
-def _legacy_in_mask_for_uav(env, uav_index: int, width_horizon: int, width_v_north: int, width_v_south: int):
+def _legacy_in_mask_for_uav(env, uav_index: int, width_horizon: int, width_v_upper: int, width_v_lower: int):
     theta_u, phi_u = env._uav_heading_angles_rad(uav_index)
     low = max(-np.pi / 2.0, float(phi_u + env.phi_S))
     high = min(np.pi / 2.0, float(phi_u + env.phi_N))
     phi_c = float(np.clip(phi_u, low, high))
     u, v = env._angles_to_uv(theta_u, phi_c)
-    return _legacy_in_mask_from_uv(env, u, v, width_horizon, width_v_north, width_v_south)
+    return _legacy_in_mask_from_uv(env, u, v, width_horizon, width_v_upper, width_v_lower)
 
 
 def _legacy_tile_split_reference(env, actions):
@@ -180,10 +180,10 @@ def _legacy_tile_split_reference(env, actions):
         qp_in = int(acts[uav_index, 0]) + env.qp_min
         qp_out = int(acts[uav_index, 1]) + env.qp_min
         width_horizon = int(acts[uav_index, 2])
-        width_v_north = int(acts[uav_index, 3])
-        width_v_south = int(acts[uav_index, 4])
+        width_v_upper = int(acts[uav_index, 3])
+        width_v_lower = int(acts[uav_index, 4])
 
-        in_mask = _legacy_in_mask_for_uav(env, uav_index, width_horizon, width_v_north, width_v_south)
+        in_mask = _legacy_in_mask_for_uav(env, uav_index, width_horizon, width_v_upper, width_v_lower)
         n_tiles_in = int(in_mask.sum())
         n_tiles_out = env.n_all_tiles - n_tiles_in
 
@@ -346,7 +346,9 @@ def test_link_stats_track_selected_partners():
 
     _ = env.step_link([[3] for _ in range(env.n_uavs)])
     stats = env.get_stats()
-    assert "link_partner3_ratio" in stats
+    assert "link_partner_top1_ratio" in stats
+    assert stats["link_partner_top1_ratio"] == pytest.approx(1.0 / env.episode_limit)
+    assert stats["link_partner_used_ratio"] == pytest.approx(1.0 / env.n_uavs)
 
 
 def test_statistical_reliability_obs_is_enabled_by_default_for_dirichlet_rl_score():
@@ -394,8 +396,10 @@ def test_rl_score_uses_all_links_with_direct_flag_features():
 
     _ = env.step_link(np.arange(env.n_uavs, dtype=np.int64).reshape(env.n_uavs, 1))
     stats = env.get_stats()
-    assert "link_partner0_ratio" in stats
+    assert "link_partner_entropy" in stats
     assert stats["link_direct_ratio"] == pytest.approx(1.0 / env.episode_limit)
+    assert stats["link_relay_ratio"] == pytest.approx(1.0 - (1.0 / env.episode_limit))
+    assert stats["link_partner_used_ratio"] == pytest.approx(1.0)
 
 
 def test_allocator_stage_is_optional():

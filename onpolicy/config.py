@@ -479,9 +479,9 @@ def get_config():
     parser.add_argument("--theta_H_deg", type=float, default=100.0,
         help="Horizontal FoV parameter in degrees.")
     parser.add_argument("--phi_S_deg", type=float, default=70.0,
-        help="South-side vertical FoV parameter magnitude in degrees.")
+        help="lower-side vertical FoV parameter magnitude in degrees.")
     parser.add_argument("--phi_N_deg", type=float, default=10.0,
-        help="North-side vertical FoV parameter in degrees.")
+        help="upper-side vertical FoV parameter in degrees.")
     parser.add_argument("--time_allocation_mode", type=str, default=None,
         choices=[
             "equal",

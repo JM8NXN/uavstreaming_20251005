@@ -140,8 +140,8 @@ class UAVStreamGreedyEnv():
 
         self.theta_H = np.deg2rad(float(getattr(args, "theta_H_deg", 100.0)))  # [rad]
         phi_S_mag = float(getattr(args, "phi_S_deg", 70.0))
-        self.phi_S = -np.deg2rad(abs(phi_S_mag))  # south is negative, φS ∈ [-π/2, 0]
-        self.phi_N =  np.deg2rad(float(getattr(args, "phi_N_deg", 10.0)))      # north is positive
+        self.phi_S = -np.deg2rad(abs(phi_S_mag))  # lower is negative, φS ∈ [-π/2, 0]
+        self.phi_N =  np.deg2rad(float(getattr(args, "phi_N_deg", 10.0)))      # upper is positive
 
         # Mixture probability in Eq.(6): P(vertical follows heading exactly)
         self.p_phi = 0.2
@@ -240,8 +240,8 @@ class UAVStreamGreedyEnv():
         self.stats_spatial_jitter_penalty = 0
         self.stats_stall_penalty = 0
         self.stats_horizon_action = 0
-        self.stats_vertical_north_action = 0
-        self.stats_vertical_south_action = 0
+        self.stats_vertical_upper_action = 0
+        self.stats_vertical_lower_action = 0
         self.pred_error_hist = []
         # self.util_hist = [[-1e9]*self.W_peak for _ in range(self.n_uavs)]
         # self.u_peak = np.zeros(self.n_uavs)
@@ -1253,8 +1253,8 @@ class UAVStreamGreedyEnv():
         u: float,
         v: float,
         width_horizon: int,
-        width_v_north: int,
-        width_v_south: int,
+        width_v_upper: int,
+        width_v_lower: int,
     ) -> np.ndarray:
         """
         Build in-mask centered at heading direction in (u,v).
@@ -1265,8 +1265,8 @@ class UAVStreamGreedyEnv():
         """
         M, N = self.m_tiles, self.n_tiles
         wh = int(width_horizon)
-        wn = int(width_v_north)
-        ws = int(width_v_south)
+        wn = int(width_v_upper)
+        ws = int(width_v_lower)
 
         # --- decide window sizes in tiles
         if wh <= 0:
@@ -1316,13 +1316,13 @@ class UAVStreamGreedyEnv():
         mask[np.ix_(rows, cols)] = True
         return mask
 
-    def get_in_out_masks(self, width_horizon, width_v_north, width_v_south, wrap_horizontal=True):
+    def get_in_out_masks(self, width_horizon, width_v_upper, width_v_lower, wrap_horizontal=True):
         # center is the expected mean you already compute in _update_in_center_from_heading
         # so convert that mean angles to (u,v) once and store, or recompute here.
         u = (self._in_center_u % 1.0)
         v = min(max(self._in_center_v, 0.0), 1.0)
 
-        in_mask = self._compute_in_mask(u, v, width_horizon, width_v_north, width_v_south)
+        in_mask = self._compute_in_mask(u, v, width_horizon, width_v_upper, width_v_lower)
         out_mask = ~in_mask
         return in_mask, out_mask
 

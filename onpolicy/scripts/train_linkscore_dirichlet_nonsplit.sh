@@ -12,7 +12,7 @@ time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="no_split"
 link_selection_mode="rl_score"
-exp="rl-link-score-dirichlet-nonsplit"
+exp="linkscore-dirichlet-nonsplit"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"

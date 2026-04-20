@@ -997,7 +997,7 @@ class UAVRMAPPOSACHierRunner(Runner):
                 eval_env_infos[f"eval_stats/{k}"] = [float(v)]
         for agent_id, arr in enumerate(idv_lists):
             if arr:
-                eval_env_infos[f"eval_agent{agent_id}/reward"] = [float(np.mean(arr))]
+                eval_env_infos[f"eval_agents/agent{agent_id}/reward"] = [float(np.mean(arr))]
         eval_env_infos["eval_average_episode_rewards"] = [float(np.mean(eval_episode_rewards))]
         self.log_env(eval_env_infos, total_num_steps)
 

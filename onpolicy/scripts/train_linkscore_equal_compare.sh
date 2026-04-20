@@ -1,5 +1,5 @@
 #!/bin/sh
-# RMAPPo hierarchical link-selection training script with rl_score link selection
+# RMAPPo hierarchical link-selection training script with linkscore selection
 # and fixed equal resource allocation for the comparison environment.
 # Reliability observations keep LoS-related signals but omit predicted std.
 
@@ -12,7 +12,7 @@ time_allocation_mode="equal"
 relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_score"
-exp="rl-link-score-equal-split-compare"
+exp="linkscore-equal-split-compare"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"

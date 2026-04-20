@@ -251,7 +251,7 @@ class UAVRunner(Runner):
 
         for agent_id, lst in enumerate(idv_lists):
             if lst:
-                eval_env_infos[f"eval_agent{agent_id}/reward"] = [float(np.mean(lst))]
+                eval_env_infos[f"eval_agents/agent{agent_id}/reward"] = [float(np.mean(lst))]
 
         self.log_env(eval_env_infos, total_num_steps)
 

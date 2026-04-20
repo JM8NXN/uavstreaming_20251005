@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rainbow hierarchical training for rl_score link selection + dirichlet allocation + QP control.
+# Rainbow hierarchical training for linkscore selection + dirichlet allocation + QP control.
 
 set -eu
 
@@ -10,7 +10,7 @@ time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="rl_score"
-exp="rl-link-score-dirichlet-split-rainbow"
+exp="linkscore-dirichlet-split-rainbow"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"

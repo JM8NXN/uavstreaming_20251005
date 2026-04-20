@@ -603,7 +603,7 @@ class UAVRainbowHybridRunner:
             "eval_average_episode_rewards": [float(np.mean(stacked_returns))],
         }
         for agent_id in range(self.num_agents):
-            eval_info[f"eval_agent{agent_id}/reward"] = [float(np.mean(stacked_returns[:, agent_id]))]
+            eval_info[f"eval_agents/agent{agent_id}/reward"] = [float(np.mean(stacked_returns[:, agent_id]))]
 
         if ep_stats:
             for key in ep_stats[0].keys():
