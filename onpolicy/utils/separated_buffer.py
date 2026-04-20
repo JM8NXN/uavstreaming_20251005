@@ -293,8 +293,8 @@ class SeparatedReplayBuffer(object):
             # factor = self.factor.reshape(-1,1)
             factor = self.factor.reshape(-1, self.factor.shape[-1])
         advantages = advantages.reshape(-1, 1)
-        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
-        if is_lagppo:
+        has_cost_advantages = cost_advantages is not None
+        if has_cost_advantages:
             cost_value_preds = self.cost_value_preds[:-1].reshape(-1, 1)
             cost_returns = self.cost_returns[:-1].reshape(-1, 1)
             cost_advantages = cost_advantages.reshape(-1, 1)
@@ -320,19 +320,19 @@ class SeparatedReplayBuffer(object):
             else:
                 adv_targ = advantages[indices]
 
-            if is_lagppo:
+            if has_cost_advantages:
                 cost_value_preds_batch = cost_value_preds[indices]
                 cost_return_batch = cost_returns[indices]
                 cost_adv_targ = cost_advantages[indices]
 
             if self.factor is None:
-                if is_lagppo:
+                if has_cost_advantages:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ
                 else:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
             else:
                 factor_batch = factor[indices]
-                if is_lagppo:
+                if has_cost_advantages:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ, factor_batch
                 else:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
@@ -345,8 +345,8 @@ class SeparatedReplayBuffer(object):
             "PPO mini batches ({}).".format(n_rollout_threads, num_mini_batch))
         num_envs_per_batch = n_rollout_threads // num_mini_batch
         perm = torch.randperm(n_rollout_threads).numpy()
-        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
-        if is_lagppo:
+        has_cost_advantages = cost_advantages is not None
+        if has_cost_advantages:
             cost_value_preds = self.cost_value_preds.reshape(-1, n_rollout_threads, 1)
             cost_returns = self.cost_returns.reshape(-1, n_rollout_threads, 1)
             cost_advantages = cost_advantages.reshape(-1, n_rollout_threads, 1)
@@ -384,7 +384,7 @@ class SeparatedReplayBuffer(object):
                 adv_targ.append(advantages[:, ind])
                 if self.factor is not None:
                     factor_batch.append(self.factor[:,ind])
-                if is_lagppo:
+                if has_cost_advantages:
                     cost_value_preds_batch.append(cost_value_preds[:-1, ind])
                     cost_return_batch.append(cost_returns[:-1, ind])
                     cost_adv_targ.append(cost_advantages[:, ind])
@@ -405,7 +405,7 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = np.stack(active_masks_batch, 1)
             old_action_log_probs_batch = np.stack(old_action_log_probs_batch, 1)
             adv_targ = np.stack(adv_targ, 1)
-            if is_lagppo:
+            if has_cost_advantages:
                 cost_value_preds_batch = np.stack(cost_value_preds_batch, 1)
                 cost_return_batch = np.stack(cost_return_batch, 1)
                 cost_adv_targ = np.stack(cost_adv_targ, 1)
@@ -430,17 +430,17 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = _flatten(T, N, active_masks_batch)
             old_action_log_probs_batch = _flatten(T, N, old_action_log_probs_batch)
             adv_targ = _flatten(T, N, adv_targ)
-            if is_lagppo:
+            if has_cost_advantages:
                 cost_value_preds_batch = _flatten(T, N, cost_value_preds_batch)
                 cost_return_batch = _flatten(T, N, cost_return_batch)
                 cost_adv_targ = _flatten(T, N, cost_adv_targ)
             if self.factor is not None:
-                if is_lagppo:
+                if has_cost_advantages:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ, factor_batch
                 else:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
             else:
-                if is_lagppo:
+                if has_cost_advantages:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ
                 else:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch
@@ -472,8 +472,8 @@ class SeparatedReplayBuffer(object):
         advantages = _cast(advantages)
         value_preds = _cast(self.value_preds[:-1])
         returns = _cast(self.returns[:-1])
-        is_lagppo = self.algo in ("lagppo", "lagppo_continuous") and cost_advantages is not None
-        if is_lagppo:
+        has_cost_advantages = cost_advantages is not None
+        if has_cost_advantages:
             cost_value_preds = _cast(self.cost_value_preds[:-1])
             cost_returns = _cast(self.cost_returns[:-1])
             cost_advantages = _cast(cost_advantages)
@@ -520,7 +520,7 @@ class SeparatedReplayBuffer(object):
                 active_masks_batch.append(active_masks[ind:ind+data_chunk_length])
                 old_action_log_probs_batch.append(action_log_probs[ind:ind+data_chunk_length])
                 adv_targ.append(advantages[ind:ind+data_chunk_length])
-                if is_lagppo:
+                if has_cost_advantages:
                     cost_value_preds_batch.append(cost_value_preds[ind:ind+data_chunk_length])
                     cost_return_batch.append(cost_returns[ind:ind+data_chunk_length])
                     cost_adv_targ.append(cost_advantages[ind:ind+data_chunk_length])
@@ -546,7 +546,7 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = np.stack(active_masks_batch)
             old_action_log_probs_batch = np.stack(old_action_log_probs_batch)
             adv_targ = np.stack(adv_targ)
-            if is_lagppo:
+            if has_cost_advantages:
                 cost_value_preds_batch = np.stack(cost_value_preds_batch)
                 cost_return_batch = np.stack(cost_return_batch)
                 cost_adv_targ = np.stack(cost_adv_targ)
@@ -571,17 +571,17 @@ class SeparatedReplayBuffer(object):
             active_masks_batch = _flatten(L, N, active_masks_batch)
             old_action_log_probs_batch = _flatten(L, N, old_action_log_probs_batch)
             adv_targ = _flatten(L, N, adv_targ)
-            if is_lagppo:
+            if has_cost_advantages:
                 cost_value_preds_batch = _flatten(L, N, cost_value_preds_batch)
                 cost_return_batch = _flatten(L, N, cost_return_batch)
                 cost_adv_targ = _flatten(L, N, cost_adv_targ)
             if self.factor is not None:
-                if is_lagppo:
+                if has_cost_advantages:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ, factor_batch
                 else:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, factor_batch
             else:
-                if is_lagppo:
+                if has_cost_advantages:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch, cost_value_preds_batch, cost_return_batch, cost_adv_targ
                 else:
                     yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, adv_targ, available_actions_batch

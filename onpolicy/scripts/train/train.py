@@ -35,8 +35,6 @@ for candidate in Path(__file__).resolve().parents:
 
 from onpolicy.config import get_config
 from onpolicy.envs.uav.env_eq_div import UAVStreamEqualDivisionEnv
-from onpolicy.envs.uav.env_eq_div_seq import UAVStreamEqualDivisionSeqEnv
-from onpolicy.envs.uav.env_eq_div_seq_cont import UAVStreamEqualDivisionSeqContEnv
 from onpolicy.envs.uav.env_link_hier import (
     UAVStreamLinkHierEnv,
     UAVStreamLinkHierSingleQPEnv,
@@ -47,22 +45,8 @@ from onpolicy.envs.uav.env_continuous_variants import (
 from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
 """Train script for UAVs."""
-
-LAGPPO_ALGOS = ("lagppo", "lagppo_continuous")
-SEQ_SUPPORTED_ALGOS = (
-    "rmappo",
-    "lagppo",
-    "lagppo_continuous",
-    "idqn",
-    "dqn",
-    "sac_discrete",
-)
-HIER_ALLOCATOR_MODES = ("residual_continuous", "dirichlet")
-HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global")
-
-
-def _is_seq_mode(all_args):
-    return all_args.time_allocation_mode == "alpha_fairness"
+HIER_ALLOCATOR_MODES = ("dirichlet",)
+HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_score")
 
 
 def _is_hier_link_mode(all_args):
@@ -82,7 +66,7 @@ def _is_residual_allocator_mode(all_args):
 
 
 def _is_continuous_action_algorithm(all_args):
-    return all_args.algorithm_name in ("sac_continuous", "lagppo_continuous")
+    return all_args.algorithm_name == "sac_continuous"
 
 
 def resolve_env_class(all_args):
@@ -90,11 +74,6 @@ def resolve_env_class(all_args):
         if all_args.tile_split_mode == "no_split":
             return UAVStreamLinkHierSingleQPEnv
         return UAVStreamLinkHierEnv
-
-    if _is_seq_mode(all_args):
-        if _is_continuous_action_algorithm(all_args):
-            return UAVStreamEqualDivisionSeqContEnv
-        return UAVStreamEqualDivisionSeqEnv
 
     if _is_continuous_action_algorithm(all_args):
         return UAVStreamEqualDivisionContEnv
@@ -152,12 +131,10 @@ def main(args):
     is_value_based = all_args.algorithm_name in ("idqn", "dqn", "iqn", "cvar_dqn")
     is_rainbow = all_args.algorithm_name == "rainbow"
     is_rainbow_hybrid = all_args.algorithm_name == "rainbow_hybrid"
-    is_rmappo_td3_alloc = all_args.algorithm_name == "rmappo_td3_alloc"
+    is_rmappo_sac_alloc = all_args.algorithm_name == "rmappo_sac_alloc"
     is_sac_discrete = all_args.algorithm_name == "sac_discrete"
     is_sac_continuous = all_args.algorithm_name == "sac_continuous"
     is_sac = is_sac_discrete or is_sac_continuous
-    is_lagppo_discrete = all_args.algorithm_name == "lagppo"
-    is_lagppo_continuous = all_args.algorithm_name == "lagppo_continuous"
     is_hier_link_mode = _is_hier_link_mode(all_args)
     uses_hier_runner = _uses_hierarchical_runner(all_args)
     is_residual_allocator_mode = _is_residual_allocator_mode(all_args)
@@ -170,29 +147,31 @@ def main(args):
             + ", ".join(f"--{name}" for name in missing_mode_args)
         )
 
-    is_seq_mode = _is_seq_mode(all_args)
     env_cls = resolve_env_class(all_args)
 
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
         raise ValueError(
             "--use_mappo_for_link_selection is supported only with "
-            "--link_selection_mode rl_topk, rl_top2, rl_all, rl_all_crossattn, rl_all_temporal, rl_all_featureattn, or rl_all_global."
+            "--link_selection_mode rl_topk or rl_score."
         )
 
     if uses_hier_runner:
         if int(all_args.link_candidate_count) < 1:
             raise ValueError("--link_candidate_count must be >= 1 when hierarchical UAV link candidates are enabled.")
-        if all_args.algorithm_name not in ("rmappo", "rainbow", "rainbow_hybrid", "rmappo_td3_alloc"):
+        if all_args.algorithm_name not in ("rmappo", "rainbow", "rainbow_hybrid", "rmappo_sac_alloc"):
             raise ValueError(
-                "Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo, rainbow, rainbow_hybrid, or rmappo_td3_alloc."
+                "Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo, "
+                "rainbow, rainbow_hybrid, or rmappo_sac_alloc."
             )
         if _is_continuous_action_algorithm(all_args) or is_sac or is_value_based:
             raise ValueError("Hierarchical UAV link/allocator training currently supports only rmappo/rainbow variants.")
-        if is_rmappo_td3_alloc:
+        if is_rmappo_sac_alloc:
             if not is_hier_link_mode:
-                raise ValueError("rmappo_td3_alloc requires a hierarchical link-selection mode such as rl_all.")
+                raise ValueError(
+                    f"{all_args.algorithm_name} requires a hierarchical link-selection mode such as rl_score."
+                )
             if all_args.time_allocation_mode != "dirichlet":
-                raise ValueError("rmappo_td3_alloc currently supports only --time_allocation_mode dirichlet.")
+                raise ValueError(f"{all_args.algorithm_name} currently supports only --time_allocation_mode dirichlet.")
         all_args.use_centralized_V = False
         if is_rainbow:
             all_args.use_recurrent_policy = False
@@ -202,10 +181,10 @@ def main(args):
             all_args.use_recurrent_policy = True
             all_args.use_naive_recurrent_policy = False
             link_stage_name = "Rainbow+PPO"
-        elif is_rmappo_td3_alloc:
+        elif is_rmappo_sac_alloc:
             all_args.use_recurrent_policy = True
             all_args.use_naive_recurrent_policy = False
-            link_stage_name = "MAPPO+TD3" if all_args.use_mappo_for_link_selection else "IPPO+TD3"
+            link_stage_name = "MAPPO+SAC" if all_args.use_mappo_for_link_selection else "IPPO+SAC"
         elif is_hier_link_mode:
             link_stage_name = "MAPPO" if all_args.use_mappo_for_link_selection else "IPPO"
         else:
@@ -216,8 +195,8 @@ def main(args):
         print("u are choosing to use rmappo, we set use_recurrent_policy to be True")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
-    elif is_rmappo_td3_alloc:
-        print("u are choosing rmappo_td3_alloc, using recurrent PPO for link/QP and TD3 for allocator.")
+    elif is_rmappo_sac_alloc:
+        print("u are choosing rmappo_sac_alloc, using recurrent PPO for link/QP and SAC for allocator.")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
         all_args.use_centralized_V = False
@@ -241,10 +220,6 @@ def main(args):
                 f"{all_args.algorithm_name} requires separated policies in this codebase. "
                 "Please specify --share_policy to disable shared policy."
             )
-    elif all_args.algorithm_name in LAGPPO_ALGOS:
-        print(f"u are choosing {all_args.algorithm_name}, we set use_recurrent_policy to be True")
-        all_args.use_recurrent_policy = True
-        all_args.use_naive_recurrent_policy = False
     elif is_sac:
         print(f"u are choosing {all_args.algorithm_name}, using independent SAC.")
         all_args.use_recurrent_policy = False
@@ -282,32 +257,6 @@ def main(args):
         all_args.use_centralized_V = False
     else:
         raise NotImplementedError
-
-    if is_seq_mode:
-        if all_args.algorithm_name not in SEQ_SUPPORTED_ALGOS:
-            supported = ", ".join(SEQ_SUPPORTED_ALGOS)
-            raise ValueError(
-                f"--time_allocation_mode alpha_fairness supports only: {supported}."
-            )
-        if is_sac_continuous:
-            raise ValueError(
-                "--algorithm_name sac_continuous is not supported with --time_allocation_mode alpha_fairness."
-            )
-        if all_args.algorithm_name in ("rmappo", "lagppo", "lagppo_continuous"):
-            if all_args.use_centralized_V:
-                raise ValueError(
-                    "alpha_fairness sequential mode requires --use_centralized_V=False (non-CTDE)."
-                )
-            if all_args.share_policy:
-                print(
-                    "[alpha_fairness] share_policy=True: QP agents share Actor/Critic "
-                    "(and Cost Critic for lagppo), allocator policy remains separated."
-                )
-            else:
-                print(
-                    "[alpha_fairness] share_policy=False: allocator and all QP agents "
-                    "use separated policies."
-                )
 
     # cuda
     if all_args.cuda and torch.cuda.is_available():
@@ -411,28 +360,17 @@ def main(args):
             raise ValueError(
                 f"rainbow requires Discrete/MultiDiscrete action spaces, got {action_space_names}."
             )
-    if is_rmappo_td3_alloc:
+    if is_rmappo_sac_alloc:
         alloc_idx = int(all_args.num_agents)
         if alloc_idx >= len(action_space_names):
-            raise ValueError("rmappo_td3_alloc could not locate the allocator action space.")
+            raise ValueError(f"{all_args.algorithm_name} could not locate the allocator action space.")
         if action_space_names[alloc_idx] != "Box":
             raise ValueError(
-                f"rmappo_td3_alloc requires a Box allocator action space, got {action_space_names[alloc_idx]}."
+                f"{all_args.algorithm_name} requires a Box allocator action space, got {action_space_names[alloc_idx]}."
             )
     if is_sac_continuous:
         if not all(name == "Box" for name in action_space_names):
             raise ValueError(f"sac_continuous requires Box action spaces, got {action_space_names}.")
-    if is_lagppo_discrete:
-        if not all(name in ("Discrete", "MultiDiscrete") for name in action_space_names):
-            raise ValueError(
-                f"lagppo requires Discrete/MultiDiscrete action spaces, got {action_space_names}. "
-                "Use --algorithm_name lagppo_continuous for Box action spaces."
-            )
-    if is_lagppo_continuous:
-        if not all(name == "Box" for name in action_space_names):
-            raise ValueError(
-                f"lagppo_continuous requires Box action spaces, got {action_space_names}."
-            )
 
     config = {
         "all_args": all_args,
@@ -453,32 +391,20 @@ def main(args):
             raise ValueError("rainbow_hybrid currently supports only hierarchical UAV link/allocator environments.")
         from onpolicy.runner.rainbow.uav_rainbow_hybrid_runner import UAVRainbowHybridRunner as Runner
     elif is_value_based:
-        if all_args.algorithm_name in ("iqn", "cvar_dqn") and is_seq_mode:
-            raise ValueError("iqn/cvar_dqn currently supports non-sequential environments only.")
-
-        if is_seq_mode:
-            from onpolicy.runner.dqn.uav_dqn_seq_runner import UAVDQNSeqRunner as Runner
-        elif all_args.algorithm_name in ("iqn", "cvar_dqn"):
+        if all_args.algorithm_name in ("iqn", "cvar_dqn"):
             from onpolicy.runner.iqn.uav_iqn_runner import UAVIQNRunner as Runner
         else:
             from onpolicy.runner.dqn.uav_dqn_runner import UAVDQNRunner as Runner
     elif is_sac:
-        if is_seq_mode:
-            from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner as Runner
-        else:
-            from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
-    elif is_rmappo_td3_alloc:
+        from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
+    elif is_rmappo_sac_alloc:
         if not uses_hier_runner:
-            raise ValueError("rmappo_td3_alloc currently supports only hierarchical UAV link/allocator environments.")
-        from onpolicy.runner.td3.uav_rmappo_td3_hier_runner import UAVRMAPPOTD3HierRunner as Runner
+            raise ValueError("rmappo_sac_alloc currently supports only hierarchical UAV link/allocator environments.")
+        from onpolicy.runner.sac.uav_rmappo_sac_hier_runner import UAVRMAPPOSACHierRunner as Runner
     elif uses_hier_runner:
         from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq as Runner
-    elif is_seq_mode:
-        from onpolicy.runner.separated.uav_runner_seq import UAVRunnerSeq as Runner
     elif all_args.algorithm_name in ("happo", "hatrpo"):
         from onpolicy.runner.separated.uav_runner import UAVRunner as Runner
-    elif all_args.algorithm_name in LAGPPO_ALGOS:
-        from onpolicy.runner.lagppo.uav_lagppo_runner import UAVLagPPORunner as Runner
     elif all_args.share_policy:
         from onpolicy.runner.shared.uav_runner import UAVRunner as Runner
     else:

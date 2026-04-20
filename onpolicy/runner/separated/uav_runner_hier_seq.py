@@ -7,7 +7,7 @@ from argparse import Namespace
 from onpolicy.runner.separated.base_runner import Runner
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_score"))
 
 
 def _t2n(x):
@@ -21,11 +21,7 @@ class UAVRunnerHierSeq(Runner):
         all_args = config["all_args"]
         self.n_uavs = int(all_args.num_agents)
         self.use_link_stage = getattr(all_args, "link_selection_mode", "greedy_best") in _HIER_LINK_SELECTION_MODES
-        self.use_allocator_stage = all_args.time_allocation_mode in (
-            "alpha_fairness",
-            "residual_continuous",
-            "dirichlet",
-        )
+        self.use_allocator_stage = all_args.time_allocation_mode == "dirichlet"
         self._use_link_mappo = bool(getattr(all_args, "use_mappo_for_link_selection", False))
         self.link_agent_ids = list(range(self.n_uavs)) if self.use_link_stage else []
         self.alloc_agent_id = (len(self.link_agent_ids) if self.use_allocator_stage else None)
@@ -137,12 +133,6 @@ class UAVRunnerHierSeq(Runner):
         return stage_train_infos
 
     def _use_centralized_v_for_agent(self, agent_id):
-        if (
-            self.use_link_stage
-            and agent_id in self.link_agent_ids
-            and getattr(self.all_args, "link_selection_mode", "") == "rl_all_global"
-        ):
-            return False
         return self.use_link_stage and self._use_link_mappo and agent_id in self.link_agent_ids
 
     def _get_effective_share_observation_space(self, agent_id):

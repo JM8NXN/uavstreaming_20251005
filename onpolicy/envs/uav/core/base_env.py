@@ -8,7 +8,7 @@ from gym import spaces
 
 from onpolicy.envs.uav.bitrate_tables import get_tile_bitrate_table
 
-from .scheduler import apply_schedule, validate_alpha_fairness_alpha
+from .scheduler import apply_schedule
 from .variant_spec import ALLOCATION_SHARE_ATTR, VariantSpec, normalize_share_attr
 
 
@@ -76,22 +76,12 @@ class UAVStreamCoreEnv(gym.Env):
             elif time_allocation_mode == "maxmin":
                 share_mode = "alpha_fixed"
                 fixed_alpha = -1.0
-            elif time_allocation_mode == "alpha_fixed":
-                share_mode = "alpha_fixed"
-                fixed_alpha = validate_alpha_fairness_alpha(args.fixed_alpha)
-            elif time_allocation_mode == "alpha_fairness":
-                # Alpha-fairness is handled by the allocator in seq envs.
-                share_mode = "equal"
-                fixed_alpha = None
-            elif time_allocation_mode in ("residual_continuous", "dirichlet"):
+            elif time_allocation_mode == "dirichlet":
                 share_mode = "equal"
                 fixed_alpha = None
             else:
                 raise ValueError(f"Unsupported time_allocation_mode: {time_allocation_mode}")
             share_attr = ALLOCATION_SHARE_ATTR
-        elif fixed_alpha is not None:
-            share_mode = "alpha_fixed"
-            fixed_alpha = validate_alpha_fairness_alpha(fixed_alpha)
 
         relay_mode = args.relay_mode
         if relay_mode is not None:

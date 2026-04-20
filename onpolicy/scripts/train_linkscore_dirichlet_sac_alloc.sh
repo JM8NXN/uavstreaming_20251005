@@ -1,20 +1,22 @@
 #!/bin/sh
-# Greedy link selection + residual continuous Gaussian allocator + PPO QP training script.
+# Hierarchical UAV training script with PPO link/QP stages and a SAC Dirichlet allocator.
+# Reliability observations keep LoS-related signals but omit predicted std.
 
 set -eu
 
-env="uavstream107"
+env="uavstream_journal"
 movement_mode="ts"
-algo="rmappo"
-time_allocation_mode="residual_continuous"
+algo="rmappo_sac_alloc"
+time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
-link_selection_mode="greedy_best"
+link_selection_mode="rl_score"
 link_candidate_count=4
-exp="greedy-link-split-residual-continuous"
+exp="rl-link-score-dirichlet-split-sac-alloc"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
+
 
 echo "movement mode: ${movement_mode}"
 echo "---------------------------------------------"
@@ -29,7 +31,7 @@ for move in ${movement_mode}; do
                         for bandwidth in 20e6; do
                             echo "→ seed ${seed} |"
 
-                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
+                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train.py \
                                 --wandb_name "jm8nxn-university-of-electro-communications" \
                                 --user_name "jm8nxn-university-of-electro-communications" \
                                 --env_name "${env}" \
@@ -46,20 +48,32 @@ for move in ${movement_mode}; do
                                 --n_training_threads 8 \
                                 --n_rollout_threads 40 \
                                 --episode_length 200 \
-                                --num_env_steps 5_000_000 \
+                                --num_env_steps 10_000_000 \
                                 --gain 0.05 \
                                 --use_feature_normalization \
                                 --hidden_size 128 \
                                 --use_linear_lr_decay \
                                 --lr 1.5e-4 --critic_lr 1.0e-4 \
                                 --ppo_epoch 4 --num_mini_batch 4 \
-                                --clip_param 0.3 \
+                                --clip_param 0.2 \
                                 --max_grad_norm 5.0 \
-                                --use_linear_entropy_decay \
-                                --entropy_coef_start 0.2 \
-                                --entropy_coef_end 0.05 \
+                                --entropy_coef 0.01 \
                                 --actor_layer_N 2 \
                                 --critic_layer_N 2 \
+                                --sac_actor_lr 3e-4 \
+                                --sac_critic_lr 3e-4 \
+                                --sac_alpha_lr 3e-4 \
+                                --sac_buffer_size 200000 \
+                                --sac_batch_size 256 \
+                                --sac_learning_starts 10000 \
+                                --sac_train_interval 1 \
+                                --sac_gradient_steps 1 \
+                                --sac_tau 0.005 \
+                                --sac_init_alpha 0.2 \
+                                --sac_target_entropy_scale 1.0 \
+                                --sac_log_std_min -20.0 \
+                                --sac_log_std_max 2.0 \
+                                --sac_policy_update_interval 1 \
                                 --use_eval \
                                 --n_eval_rollout_threads 8 \
                                 --eval_episodes 128 \
@@ -70,8 +84,7 @@ for move in ${movement_mode}; do
                                 --stall_penalty "${stall_penalty}" \
                                 --uav_speed_mps 5.0 \
                                 --total_bandwidth "${bandwidth}" \
-                                --uav_tx_psd_mw_per_mhz 5.0 \
-                                --residual_mix 1.0
+                                --uav_tx_psd_mw_per_mhz 5.0
                         done
                     done
                 done

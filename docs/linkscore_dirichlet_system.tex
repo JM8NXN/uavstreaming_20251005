@@ -1,10 +1,10 @@
-% System description for the current linkseq_dirichlet setting.
+% System description for the current linkscore_dirichlet setting.
 % This file is intended to be \input{}-ed from a paper manuscript.
 
 \section{Hierarchical Link Selection with Dirichlet Time Allocation}
-\label{sec:linkseq_dirichlet}
+\label{sec:linkscore_dirichlet}
 
-We consider a multi-UAV video streaming system with $N$ UAVs. Each UAV $i \in \{1,\dots,N\}$ serves its paired ground user while optionally using another UAV as a decode-and-forward relay. The current implementation used in \texttt{linkseq\_dirichlet} instantiates a three-stage hierarchical policy at every decision step:
+We consider a multi-UAV video streaming system with $N$ UAVs. Each UAV $i \in \{1,\dots,N\}$ serves its paired ground user while optionally using another UAV as a decode-and-forward relay. The current implementation used in \texttt{linkscore\_dirichlet} instantiates a three-stage hierarchical policy at every decision step:
 \begin{enumerate}
     \item \textbf{link selection stage}: each UAV selects either direct transmission or one of the top-$K$ relay candidates;
     \item \textbf{time-allocation stage}: a single allocator agent outputs a continuous nonnegative vector and the environment normalizes it into a TDMA share over UAVs;
@@ -174,7 +174,7 @@ One environment step proceeds as follows:
 \end{align}
 
 \subsection{Training Configuration}
-The current script \texttt{train\_uav\_linkseq\_dirichlet.sh} uses the following main settings:
+The current script \texttt{train\_uav\_linkscore\_dirichlet.sh} uses the following main settings:
 \begin{itemize}
     \item scenario: Chicago hotspot trajectory;
     \item number of UAVs: $N=10$;
@@ -188,4 +188,4 @@ The current script \texttt{train\_uav\_linkseq\_dirichlet.sh} uses the following
 \end{itemize}
 
 \subsection{Interpretation}
-The key design choice in \texttt{linkseq\_dirichlet} is that the allocator learns the entire normalized schedule directly rather than a residual correction around equal sharing. This keeps the interface simple: the allocator outputs a full-share proposal, the environment projects it onto the simplex, and the downstream QP stage consumes the resulting per-UAV capacity together with uncertainty-aware selected-link features.
+The key design choice in \texttt{linkscore\_dirichlet} is that the allocator learns the entire normalized schedule directly rather than a residual correction around equal sharing. This keeps the interface simple: the allocator outputs a full-share proposal, the environment projects it onto the simplex, and the downstream QP stage consumes the resulting per-UAV capacity together with uncertainty-aware selected-link features.

@@ -64,14 +64,9 @@ class Runner(object):
             if not os.path.exists(self.save_dir):
                 os.makedirs(self.save_dir)
 
-        self._is_lagppo_algo = self.algorithm_name in ("lagppo", "lagppo_continuous")
-
         if self.algorithm_name == "mat" or self.algorithm_name == "mat_dec":
             from onpolicy.algorithms.mat.mat_trainer import MATTrainer as TrainAlgo
             from onpolicy.algorithms.mat.algorithm.transformer_policy import TransformerPolicy as Policy
-        elif self._is_lagppo_algo:
-            from onpolicy.algorithms.r_mappo.lag_r_mappo import LagR_MAPPO as TrainAlgo
-            from onpolicy.algorithms.r_mappo.algorithm.rMAPPOPolicy import R_MAPPOPolicy as Policy
         else:
             from onpolicy.algorithms.r_mappo.r_mappo import R_MAPPO as TrainAlgo
             from onpolicy.algorithms.r_mappo.algorithm.rMAPPOPolicy import R_MAPPOPolicy as Policy
@@ -138,14 +133,6 @@ class Runner(object):
                                                         np.concatenate(self.buffer.masks[-1]))
         next_values = np.array(np.split(_t2n(next_values), self.n_rollout_threads))
         self.buffer.compute_returns(next_values, self.trainer.value_normalizer)
-        if self._is_lagppo_algo:
-            next_cost_values = self.trainer.get_cost_values(
-                np.concatenate(self.buffer.share_obs[-1]),
-                np.concatenate(self.buffer.rnn_states_critic[-1]),
-                np.concatenate(self.buffer.masks[-1]),
-            )
-            next_cost_values = np.array(np.split(_t2n(next_cost_values), self.n_rollout_threads))
-            self.buffer.compute_cost_returns(next_cost_values, self.trainer.cost_value_normalizer)
     
     def train(self):
         """Train policies with data in buffer. """
@@ -163,10 +150,6 @@ class Runner(object):
             torch.save(policy_actor.state_dict(), str(self.save_dir) + "/actor.pt")
             policy_critic = self.trainer.policy.critic
             torch.save(policy_critic.state_dict(), str(self.save_dir) + "/critic.pt")
-            if self._is_lagppo_algo:
-                torch.save(self.trainer.cost_critic.state_dict(), str(self.save_dir) + "/cost_critic.pt")
-                if self.trainer._use_valuenorm and self.trainer.cost_value_normalizer is not None:
-                    torch.save(self.trainer.cost_value_normalizer.state_dict(), str(self.save_dir) + "/cost_vnorm.pt")
 
     def restore(self, model_dir):
         """Restore policy's networks from a saved model."""
@@ -178,15 +161,6 @@ class Runner(object):
             if not self.all_args.use_render:
                 policy_critic_state_dict = torch.load(str(model_dir) + '/critic.pt', map_location=self.device)
                 self.policy.critic.load_state_dict(policy_critic_state_dict)
-            if self._is_lagppo_algo:
-                cost_critic_path = str(model_dir) + "/cost_critic.pt"
-                if os.path.exists(cost_critic_path):
-                    cost_critic_state_dict = torch.load(cost_critic_path, map_location=self.device)
-                    self.trainer.cost_critic.load_state_dict(cost_critic_state_dict)
-                cost_vnorm_path = str(model_dir) + "/cost_vnorm.pt"
-                if self.trainer._use_valuenorm and self.trainer.cost_value_normalizer is not None and os.path.exists(cost_vnorm_path):
-                    cost_vnorm_state_dict = torch.load(cost_vnorm_path, map_location=self.device)
-                    self.trainer.cost_value_normalizer.load_state_dict(cost_vnorm_state_dict)
 
     def log_train(self, train_infos, total_num_steps):
         """

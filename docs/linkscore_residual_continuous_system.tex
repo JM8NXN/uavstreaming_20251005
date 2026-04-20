@@ -1,10 +1,10 @@
-% System description for the current linkseq_residual_continuous setting.
+% System description for the current linkscore_residual_continuous setting.
 % This file is intended to be \input{}-ed from a paper manuscript.
 
 \section{Hierarchical Link Selection with Residual Continuous Time Allocation}
-\label{sec:linkseq_residual_cont}
+\label{sec:linkscore_residual_cont}
 
-We consider a multi-UAV video streaming system with $N$ UAVs. Each UAV $i \in \{1,\dots,N\}$ serves its paired ground user while optionally using another UAV as a decode-and-forward relay. The current implementation used in \texttt{linkseq\_residual\_continuous} instantiates a three-stage hierarchical policy at every decision step:
+We consider a multi-UAV video streaming system with $N$ UAVs. Each UAV $i \in \{1,\dots,N\}$ serves its paired ground user while optionally using another UAV as a decode-and-forward relay. The current implementation used in \texttt{linkscore\_residual\_continuous} instantiates a three-stage hierarchical policy at every decision step:
 \begin{enumerate}
     \item \textbf{link selection stage}: each UAV selects either direct transmission or one of the top-$K$ relay candidates;
     \item \textbf{residual time-allocation stage}: a single allocator agent outputs a continuous residual vector and converts it into a TDMA share over UAVs;
@@ -216,7 +216,7 @@ One environment step proceeds as follows:
 After reward evaluation, the environment advances UAV mobility, updates LoS/NLoS states and correlated shadowing, recomputes candidate relay links, and exposes the next link-selection observation.
 
 \subsection{Training Configuration}
-The current script \texttt{train\_uav\_proposal\_hotspot\_linkseq\_residual\_continuous.sh} uses the following main settings:
+The current script \texttt{train\_uav\_proposal\_hotspot\_linkscore\_residual\_continuous.sh} uses the following main settings:
 \begin{itemize}
     \item scenario: Chicago hotspot trajectory;
     \item number of UAVs: $N=10$;
@@ -230,4 +230,4 @@ The current script \texttt{train\_uav\_proposal\_hotspot\_linkseq\_residual\_con
 \end{itemize}
 
 \subsection{Interpretation}
-The key design choice in \texttt{linkseq\_residual\_continuous} is Eq.~\eqref{eq:residual-share}. Instead of learning the full allocation from scratch, the allocator only learns how to deviate from equal sharing. This constrains the search space, keeps the schedule well-behaved, and allows the policy to focus on redistributing time toward links that are both high-rate and reliable after the link-selection stage.
+The key design choice in \texttt{linkscore\_residual\_continuous} is Eq.~\eqref{eq:residual-share}. Instead of learning the full allocation from scratch, the allocator only learns how to deviate from equal sharing. This constrains the search space, keeps the schedule well-behaved, and allows the policy to focus on redistributing time toward links that are both high-rate and reliable after the link-selection stage.

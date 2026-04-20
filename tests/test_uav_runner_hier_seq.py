@@ -37,7 +37,7 @@ from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq  # no
 def _make_args(
     tmp_path,
     use_mappo_for_link_selection=False,
-    time_allocation_mode="alpha_fairness",
+    time_allocation_mode="dirichlet",
     link_selection_mode="rl_topk",
 ):
     return Namespace(
@@ -167,7 +167,7 @@ def _make_args(
 def _make_runner(
     tmp_path,
     use_mappo_for_link_selection=False,
-    time_allocation_mode="alpha_fairness",
+    time_allocation_mode="dirichlet",
     link_selection_mode="rl_topk",
 ):
     args = _make_args(
@@ -206,7 +206,13 @@ def test_link_stage_share_obs_switches_between_local_and_global(tmp_path, use_li
         runner._collect_group(0, alloc_obs, [runner.alloc_agent_id])
         assert np.allclose(runner.buffer[runner.alloc_agent_id].share_obs[0], alloc_obs)
 
-        qp_obs = envs.step_allocator(np.zeros((runner.n_rollout_threads, 1), dtype=np.int64))
+        qp_obs = envs.step_allocator(
+            np.full(
+                (runner.n_rollout_threads, runner.n_uavs),
+                1.0 / runner.n_uavs,
+                dtype=np.float32,
+            )
+        )
         runner._collect_group(0, qp_obs, runner.qp_agent_ids)
         for local_idx, agent_id in enumerate(runner.qp_agent_ids):
             assert np.allclose(runner.buffer[agent_id].share_obs[0], qp_obs[:, local_idx])
@@ -248,8 +254,8 @@ def test_one_step_hier_runner_smoke(tmp_path, use_link_mappo):
         envs.close()
 
 
-def test_rl_all_assigns_link_role_and_all_link_action_space(tmp_path):
-    runner, envs = _make_runner(tmp_path, link_selection_mode="rl_all")
+def test_rl_score_assigns_link_role_and_all_link_action_space(tmp_path):
+    runner, envs = _make_runner(tmp_path, link_selection_mode="rl_score")
     try:
         assert runner.policy[runner.link_agent_ids[0]].actor._use_all_link_scorer is True
         assert envs.action_space[0].n == runner.n_uavs

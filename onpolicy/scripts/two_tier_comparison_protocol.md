@@ -10,17 +10,17 @@
 - Environments:
   - `eq-div-qp`, `non-relay-qp`, `maxmin-qp`, `non-tile-split`
 - Script:
-  - `onpolicy/scripts/train_uav_phase1_qponly_compare.sh`
+  - `onpolicy/scripts/train_phase1_qponly_compare.sh`
 - Seeds:
   - `1..3`
 
 ## Tier-2 (Extended)
 - Prime candidates:
-  - `iqn`, `cvar_dqn`, `lagppo`
+  - `iqn`, `cvar_dqn`
 - Environments:
   - `eq-div-qp`, `non-relay-qp`, `maxmin-qp`, `non-tile-split`
 - Script:
-  - `onpolicy/scripts/train_uav_phase2_qponly_extended.sh`
+  - `onpolicy/scripts/train_phase2_qponly_extended.sh`
 - Seeds:
   - `1..3`
 

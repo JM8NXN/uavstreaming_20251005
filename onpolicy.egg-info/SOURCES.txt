@@ -96,7 +96,7 @@ onpolicy/scripts/train/train_football.py
 onpolicy/scripts/train/train_hanabi_forward.py
 onpolicy/scripts/train/train_mpe.py
 onpolicy/scripts/train/train_smac.py
-onpolicy/scripts/train/train_uav.py
+onpolicy/scripts/train/train.py
 onpolicy/utils/__init__.py
 onpolicy/utils/multi_discrete.py
 onpolicy/utils/separated_buffer.py

@@ -2,7 +2,6 @@ import numpy as np
 from gym import spaces
 
 from onpolicy.envs.uav.core import UAVStreamCoreEnv, VariantSpec
-from onpolicy.envs.uav.core.base_env import _require_namespace_attrs
 from onpolicy.envs.uav.core.scheduler import (
     compute_share_equal,
     compute_share_alpha_fair,
@@ -12,27 +11,18 @@ _GH_NODES, _GH_WEIGHTS = np.polynomial.hermite.hermgauss(5)
 _GH_SQRT_TWO = np.sqrt(2.0)
 _GH_INV_SQRT_PI = 1.0 / np.sqrt(np.pi)
 _GH_INV_PI = 1.0 / np.pi
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
-_ALL_LINK_SCORING_MODES = frozenset(("rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_score"))
+_ALL_LINK_SCORING_MODES = frozenset(("rl_score",))
 
 
 class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
     """Three-stage env: link selection -> optional allocator -> QP."""
 
-    _ALLOCATOR_STAGE_MODES = frozenset(
-        (
-            "alpha_fairness",
-            "residual_continuous",
-            "dirichlet",
-        )
-    )
-    _RESIDUAL_MODES = frozenset(("residual_continuous",))
+    _ALLOCATOR_STAGE_MODES = frozenset(("dirichlet",))
     _DIRICHLET_MODES = frozenset(("dirichlet",))
     _ALLOCATOR_MODE_CODE = {
         None: 0.0,
-        "alpha_fairness": 1.0,
-        "residual_continuous": 2.0,
-        "dirichlet": 3.0,
+        "dirichlet": 1.0,
     }
     _ALLOCATOR_TOP1_EQUAL_MULTIPLIER_THRESHOLDS = (1.25, 1.50, 2.00, 2.50)
     _ALLOCATOR_L1_THRESHOLDS = (0.10, 0.20, 0.30)
@@ -71,35 +61,20 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
 
     def __init__(self, args, variant_spec: VariantSpec, **kwargs):
         super().__init__(args, variant_spec=variant_spec, **kwargs)
-        _require_namespace_attrs(
-            args,
-            (
-                "alpha_min",
-                "alpha_max",
-                "alpha_bins",
-                "residual_mix",
-                "allocator_softmax_temp",
-            ),
-            owner=self.__class__.__name__,
-        )
 
         link_selection_mode = getattr(args, "link_selection_mode", "greedy_best")
         self.use_link_stage = link_selection_mode in _HIER_LINK_SELECTION_MODES
         self.use_all_link_scoring = link_selection_mode in _ALL_LINK_SCORING_MODES
-        self.use_temporal_link_history = link_selection_mode == "rl_all_temporal"
-        self.use_global_link_context = link_selection_mode == "rl_all_global"
-        self.link_temporal_history_len = max(1, int(getattr(args, "link_temporal_history_len", 4)))
         self.n_link_agents = self.n_uavs if self.use_link_stage else 0
         self.time_allocation_mode = args.time_allocation_mode
         self.use_allocator_stage = self.time_allocation_mode in self._ALLOCATOR_STAGE_MODES
-        self.use_residual_allocator = self.time_allocation_mode in self._RESIDUAL_MODES
         self.use_dirichlet_allocator = self.time_allocation_mode in self._DIRICHLET_MODES
         self.use_rainbow_dirichlet_codebook = bool(
             self.use_dirichlet_allocator and getattr(args, "algorithm_name", "") == "rainbow"
         )
         self.use_statistical_reliability_obs = True
         self.use_reliability_std_obs = False
-        self.use_selected_geometry_obs = self.use_residual_allocator or self.use_dirichlet_allocator
+        self.use_selected_geometry_obs = self.use_dirichlet_allocator
         self.n_allocator_agents = 1 if self.use_allocator_stage else 0
         self.n_qp_agents = self.n_uavs
         self.alloc_agent_idx = self.n_link_agents if self.use_allocator_stage else None
@@ -127,17 +102,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.n_link_options = self.n_uavs if self.use_all_link_scoring else (self.n_link_candidates + 1)
         if self.use_all_link_scoring:
             self.link_obs_dim = self.n_link_options * self.link_feature_dim
-            if self.use_global_link_context:
-                self.link_obs_dim = self.n_uavs * self.link_obs_dim + self.n_uavs
         else:
             if self.use_statistical_reliability_obs:
                 extra_per_option = 2 + (1 if self.use_reliability_std_obs else 0)
                 self.link_obs_dim = (3 + extra_per_option) + (4 + extra_per_option) * self.n_link_candidates
             else:
                 self.link_obs_dim = 3 + 4 * self.n_link_candidates
-        self.link_obs_single_step_dim = int(self.link_obs_dim)
-        if self.use_temporal_link_history:
-            self.link_obs_dim = self.link_obs_single_step_dim * self.link_temporal_history_len
         link_obs_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
@@ -147,17 +117,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         link_share_obs_space = self._make_box_obs_space(self.n_uavs * self.link_obs_dim)
         link_action_space = spaces.Discrete(self.n_link_options)
 
-        self.alpha_min = float(args.alpha_min)
-        self.alpha_max = float(args.alpha_max)
-        if self.alpha_max < self.alpha_min:
-            self.alpha_max = self.alpha_min
-        self.alpha_bins = max(2, int(args.alpha_bins))
-        self.alpha_fairness_current = self.alpha_min
-        self.residual_mix = float(np.clip(args.residual_mix, 0.0, 1.0))
-        self.allocator_softmax_temp = max(float(args.allocator_softmax_temp), self.eps)
         self._equal_share = compute_share_equal(self.n_uavs)
-        self.stats_alpha_sum = 0.0
-        self.stats_alpha_count = 0
         self.stats_allocator_reward = 0.0
         self.stats_allocator_share_entropy_sum = 0.0
         self.stats_allocator_share_l1_sum = 0.0
@@ -169,15 +129,15 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         )
         self.stats_allocator_l1_hits = np.zeros(len(self._ALLOCATOR_L1_THRESHOLDS), dtype=np.int64)
 
+        alloc_obs_per_uav = 3
+        if self.use_selected_geometry_obs:
+            alloc_obs_per_uav += 6
         if self.use_statistical_reliability_obs:
-            alloc_obs_dim = (11 if not self.use_reliability_std_obs else 12) * self.n_uavs
-        elif self.use_selected_geometry_obs:
-            alloc_obs_dim = 9 * self.n_uavs
-        else:
-            alloc_obs_dim = 3 * self.n_uavs
+            alloc_obs_per_uav += 2 + (1 if self.use_reliability_std_obs else 0)
+        alloc_obs_dim = alloc_obs_per_uav * self.n_uavs
 
         alloc_obs_space = self._make_box_obs_space(alloc_obs_dim)
-        if self.use_residual_allocator or self.use_dirichlet_allocator:
+        if self.use_dirichlet_allocator:
             if self.use_rainbow_dirichlet_codebook:
                 self.dirichlet_action_codebook = self._build_dirichlet_lattice_codebook(
                     self.n_uavs,
@@ -195,7 +155,12 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 )
         else:
             self.dirichlet_action_codebook = None
-            alloc_action_space = spaces.MultiDiscrete([self.alpha_bins])
+            alloc_action_space = spaces.Box(
+                low=0.0,
+                high=1.0,
+                shape=(self.n_uavs,),
+                dtype=np.float32,
+            )
 
         self.observation_space = []
         self.share_observation_space = []
@@ -234,15 +199,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._all_link_direct_indicator = (
             np.eye(self.n_link_options, dtype=np.float64) if self.use_all_link_scoring else None
         )
-        self._global_link_query_identity = (
-            np.eye(self.n_uavs, dtype=np.float32) if self.use_global_link_context else None
-        )
-        self.link_obs_history = None
-        if self.use_temporal_link_history:
-            self.link_obs_history = np.zeros(
-                (self.n_uavs, self.link_temporal_history_len, self.link_obs_single_step_dim),
-                dtype=np.float32,
-            )
 
         self._await_link_stage = False
         self._await_alloc_stage = False
@@ -256,35 +212,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
             shape=(int(dim),),
             dtype=np.float32,
         )
-
-    def _alpha_from_allocator_action(self, allocator_action) -> float:
-        a = np.asarray(allocator_action).reshape(-1)
-        idx = int(np.clip(a[0], 0, self.alpha_bins - 1))
-        ratio = idx / float(self.alpha_bins - 1)
-        return float(self.alpha_min + ratio * (self.alpha_max - self.alpha_min))
-
-    def _residual_logits_from_allocator_action(self, allocator_action):
-        action = np.asarray(allocator_action)
-        flat = np.asarray(action, dtype=np.float32).reshape(-1)
-        if flat.size == 0:
-            flat = np.zeros(self.n_uavs, dtype=np.float32)
-        if flat.size != self.n_uavs:
-            raise RuntimeError(
-                f"Expected {self.n_uavs} residual action values, got shape {action.shape}."
-            )
-        return (2.0 * np.clip(flat, 0.0, 1.0) - 1.0).astype(np.float64)
-
-    def _compute_residual_share(self, allocator_action):
-        logits = self._residual_logits_from_allocator_action(allocator_action)
-        shifted = logits / self.allocator_softmax_temp
-        shifted = shifted - float(np.max(shifted))
-        exp_logits = np.exp(shifted)
-        denom = float(np.sum(exp_logits))
-        if (not np.isfinite(denom)) or denom <= float(self.eps):
-            tau_policy = self._equal_share.copy()
-        else:
-            tau_policy = (exp_logits / denom).astype(np.float64)
-        return ((1.0 - self.residual_mix) * self._equal_share + self.residual_mix * tau_policy).astype(np.float64)
 
     def _share_from_allocator_action(self, allocator_action):
         if self.dirichlet_action_codebook is not None:
@@ -651,9 +578,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self.stats_link_action_counts.fill(0)
         self.stats_link_greedy_match = 0
         self.stats_link_direct_count = 0
-        self.alpha_fairness_current = self.alpha_min
-        self.stats_alpha_sum = 0.0
-        self.stats_alpha_count = 0
         self.stats_allocator_reward = 0.0
         self.stats_allocator_share_entropy_sum = 0.0
         self.stats_allocator_share_l1_sum = 0.0
@@ -798,36 +722,8 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
     def _get_link_obs_agent(self, agent_number):
         return self._get_link_obs()[agent_number]
 
-    def _initialize_link_obs_history(self, current_link_obs):
-        if not self.use_temporal_link_history:
-            return
-        current_link_obs = np.asarray(current_link_obs, dtype=np.float32)
-        if current_link_obs.shape != (self.n_uavs, self.link_obs_single_step_dim):
-            raise RuntimeError(
-                f"Expected current link obs shape {(self.n_uavs, self.link_obs_single_step_dim)}, "
-                f"got {current_link_obs.shape}."
-            )
-        self.link_obs_history[:] = current_link_obs[:, None, :]
-
-    def _push_link_obs_history(self, current_link_obs):
-        if not self.use_temporal_link_history:
-            return
-        current_link_obs = np.asarray(current_link_obs, dtype=np.float32)
-        if current_link_obs.shape != (self.n_uavs, self.link_obs_single_step_dim):
-            raise RuntimeError(
-                f"Expected current link obs shape {(self.n_uavs, self.link_obs_single_step_dim)}, "
-                f"got {current_link_obs.shape}."
-            )
-        self.link_obs_history[:, :-1, :] = self.link_obs_history[:, 1:, :]
-        self.link_obs_history[:, -1, :] = current_link_obs
-
     def _format_link_obs_for_policy(self, current_link_obs):
-        current_link_obs = np.asarray(current_link_obs, dtype=np.float32)
-        if not self.use_temporal_link_history:
-            return current_link_obs
-        if self.link_obs_history is None:
-            raise RuntimeError("Temporal link history is not initialized.")
-        return self.link_obs_history.reshape(self.n_uavs, -1).astype(np.float32, copy=False)
+        return np.asarray(current_link_obs, dtype=np.float32)
 
     def _get_link_obs_current(self):
         p2u = np.asarray(self.p2u_distance, dtype=np.float64) / self.scale_distance
@@ -840,13 +736,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 angles=angles,
                 link_option_pred=link_option_pred,
             )
-            if self.use_global_link_context:
-                global_tokens = feature_tensor.reshape(1, -1).astype(np.float32, copy=False)
-                global_tokens = np.broadcast_to(global_tokens, (self.n_uavs, global_tokens.shape[1]))
-                return np.concatenate(
-                    [global_tokens, self._global_link_query_identity],
-                    axis=1,
-                ).astype(np.float32, copy=False)
             return feature_tensor.reshape(self.n_uavs, -1).astype(np.float32, copy=False)
 
         relay_idx = np.asarray(self.relay_candidates, dtype=np.int64)
@@ -952,11 +841,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._reset_episode_state(seed=seed)
         self._reset_hierarchical_stage_stats()
         self._refresh_link_options()
-        current_link_obs = self._get_link_obs_current()
-        if self.use_temporal_link_history:
-            self._initialize_link_obs_history(current_link_obs)
-            return self._format_link_obs_for_policy(current_link_obs)
-        return current_link_obs
+        return self._get_link_obs_current()
 
     def _apply_greedy_link_stage(self):
         self.selected_link_idx[:] = self.greedy_link_idx
@@ -1029,15 +914,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         if not self._await_alloc_stage:
             raise RuntimeError("Invalid stage order: call step_link() before step_allocator().")
 
-        if self.use_residual_allocator:
-            share = self._compute_residual_share(allocator_action)
-        elif self.use_dirichlet_allocator:
-            share = self._share_from_allocator_action(allocator_action)
-        else:
-            self.alpha_fairness_current = self._alpha_from_allocator_action(allocator_action)
-            self.stats_alpha_sum += float(self.alpha_fairness_current)
-            self.stats_alpha_count += 1
-            share = compute_share_alpha_fair(self.selected_link_pred, self.eps, self.alpha_fairness_current)
+        share = self._share_from_allocator_action(allocator_action)
 
         self._record_allocator_share_stats(share)
         self._apply_share_to_selected_links(share)
@@ -1070,12 +947,7 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
         self._advance_channel_state()
         self._refresh_link_options()
         if self.use_link_stage:
-            if self.use_temporal_link_history:
-                next_link_obs = self._get_link_obs_current()
-                self._push_link_obs_history(next_link_obs)
-                next_stage_obs = self._format_link_obs_for_policy(next_link_obs)
-            else:
-                next_stage_obs = self._get_link_obs()
+            next_stage_obs = self._get_link_obs()
             self._await_link_stage = True
             self._await_alloc_stage = False
             self._await_qp_stage = False
@@ -1199,9 +1071,6 @@ class _UAVStreamLinkHierBaseEnv(UAVStreamCoreEnv):
                 stats[f"link_cand{cand_idx}_ratio"] = float(self.stats_link_action_counts[cand_idx]) / denom
         stats["link_greedy_match_ratio"] = float(self.stats_link_greedy_match) / denom
         if self.use_allocator_stage:
-            if not self.use_residual_allocator:
-                stats["alpha_current"] = float(self.alpha_fairness_current)
-                stats["alpha_mean"] = self.stats_alpha_sum / float(max(self.stats_alpha_count, 1))
             stats["allocator_reward"] = self.stats_allocator_reward / float(max(self.steps, 1))
             stats["allocator_mode"] = float(self._ALLOCATOR_MODE_CODE.get(self.time_allocation_mode, 0.0))
             stats["allocator_share_entropy"] = (

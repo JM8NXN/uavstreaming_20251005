@@ -1,6 +1,5 @@
 #!/bin/sh
-# RMAPPo hierarchical link-selection training script with rl_all link selection
-# and fixed equal resource allocation on uavstream_journal.
+# RMAPPo hierarchical link-selection training script with a Dirichlet allocator.
 # Reliability observations keep LoS-related signals but omit predicted std.
 
 set -eu
@@ -8,16 +7,16 @@ set -eu
 env="uavstream_journal"
 movement_mode="ts"
 algo="rmappo"
-time_allocation_mode="alpha_fixed"
-fixed_alpha="1.0"
+time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
-link_selection_mode="rl_all"
+link_selection_mode="rl_score"
 link_candidate_count=4
-exp="rl-link-all-split-equal-nostd-journal"
+exp="rl-link-score-dirichlet-split"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
+
 
 echo "movement mode: ${movement_mode}"
 echo "---------------------------------------------"
@@ -32,7 +31,7 @@ for move in ${movement_mode}; do
                         for bandwidth in 20e6; do
                             echo "→ seed ${seed} |"
 
-                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
+                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train.py \
                                 --wandb_name "jm8nxn-university-of-electro-communications" \
                                 --user_name "jm8nxn-university-of-electro-communications" \
                                 --env_name "${env}" \
@@ -40,7 +39,6 @@ for move in ${movement_mode}; do
                                 --algorithm_name "${algo}" \
                                 --experiment_name "${exp}" \
                                 --time_allocation_mode "${time_allocation_mode}" \
-                                --fixed_alpha "${fixed_alpha}" \
                                 --relay_mode "${relay_mode}" \
                                 --tile_split_mode "${tile_split_mode}" \
                                 --link_selection_mode "${link_selection_mode}" \
@@ -72,8 +70,6 @@ for move in ${movement_mode}; do
                                 --stall_penalty "${stall_penalty}" \
                                 --uav_speed_mps 5.0 \
                                 --total_bandwidth "${bandwidth}" \
-                                --use_statistical_reliability_obs \
-                                --disable_reliability_std_obs \
                                 --uav_tx_psd_mw_per_mhz 5.0
                         done
                     done

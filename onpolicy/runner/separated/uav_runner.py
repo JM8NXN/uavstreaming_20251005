@@ -96,7 +96,6 @@ class UAVRunner(Runner):
     @torch.no_grad()
     def collect(self, step):
         values = []
-        cost_values = []
         actions = []
         temp_actions_env = []
         action_log_probs = []
@@ -144,14 +143,6 @@ class UAVRunner(Runner):
             action_log_probs.append(_t2n(action_log_prob))
             rnn_states.append(_t2n(rnn_state))
             rnn_states_critic.append( _t2n(rnn_state_critic))
-            if self.algorithm_name in ("lagppo", "lagppo_continuous"):
-                cost_value = self.trainer[agent_id].get_cost_values(
-                    self.buffer[agent_id].share_obs[step],
-                    self.buffer[agent_id].rnn_states_critic[step],
-                    self.buffer[agent_id].masks[step],
-                )
-                cost_values.append(_t2n(cost_value))
-
         # [envs, agents, dim]
         actions_env = []
         for i in range(self.n_rollout_threads):
@@ -165,10 +156,7 @@ class UAVRunner(Runner):
         action_log_probs = np.array(action_log_probs).transpose(1, 0, 2)
         rnn_states = np.array(rnn_states).transpose(1, 0, 2, 3)
         rnn_states_critic = np.array(rnn_states_critic).transpose(1, 0, 2, 3)
-        if self.algorithm_name in ("lagppo", "lagppo_continuous"):
-            cost_values = np.array(cost_values).transpose(1, 0, 2)
-        else:
-            cost_values = None
+        cost_values = None
 
         return values, actions, action_log_probs, rnn_states, rnn_states_critic, actions_env, cost_values
 

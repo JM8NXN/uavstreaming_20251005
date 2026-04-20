@@ -1,25 +1,18 @@
 #!/bin/sh
-# Candidate 1: slightly stronger PPO updates via higher learning rates.
+# Greedy link selection + Dirichlet allocator + PPO QP training script.
 
 set -eu
 
-env="uavstream107"
+env="uavstream_journal"
 movement_mode="ts"
 algo="rmappo"
 time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
-link_selection_mode="rl_topk"
+link_selection_mode="greedy_best"
 link_candidate_count=4
-exp="rl-link-top${link_candidate_count}-split-dirichlet-lr2e4"
+exp="greedy-link-dirichlet-split"
 seed_max=5
-
-lr="2.0e-4"
-critic_lr="1.5e-4"
-ppo_epoch=4
-clip_param=0.3
-entropy_coef_start=0.2
-entropy_coef_end=0.05
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
 
@@ -34,9 +27,9 @@ for move in ${movement_mode}; do
                 for stall_penalty in 15.0; do
                     for num_agents in 10; do
                         for bandwidth in 20e6; do
-                            echo "-> seed ${seed} | lr=${lr} critic_lr=${critic_lr} ppo_epoch=${ppo_epoch} clip=${clip_param} ent_end=${entropy_coef_end}"
+                            echo "→ seed ${seed} |"
 
-                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
+                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train.py \
                                 --wandb_name "jm8nxn-university-of-electro-communications" \
                                 --user_name "jm8nxn-university-of-electro-communications" \
                                 --env_name "${env}" \
@@ -58,13 +51,13 @@ for move in ${movement_mode}; do
                                 --use_feature_normalization \
                                 --hidden_size 128 \
                                 --use_linear_lr_decay \
-                                --lr "${lr}" --critic_lr "${critic_lr}" \
-                                --ppo_epoch "${ppo_epoch}" --num_mini_batch 4 \
-                                --clip_param "${clip_param}" \
+                                --lr 1.5e-4 --critic_lr 1.0e-4 \
+                                --ppo_epoch 4 --num_mini_batch 4 \
+                                --clip_param 0.3 \
                                 --max_grad_norm 5.0 \
                                 --use_linear_entropy_decay \
-                                --entropy_coef_start "${entropy_coef_start}" \
-                                --entropy_coef_end "${entropy_coef_end}" \
+                                --entropy_coef_start 0.2 \
+                                --entropy_coef_end 0.05 \
                                 --actor_layer_N 2 \
                                 --critic_layer_N 2 \
                                 --use_eval \

@@ -94,7 +94,14 @@ def test_uav_tx_psd_parser_replaces_legacy_power_arg():
 
 @pytest.mark.parametrize(
     "mode",
-    ["residual_discrete", "target_rate_discrete", "target_rate_continuous"],
+    [
+        "alpha_fixed",
+        "alpha_fairness",
+        "residual_continuous",
+        "residual_discrete",
+        "target_rate_discrete",
+        "target_rate_continuous",
+    ],
 )
 def test_removed_time_allocation_modes_are_rejected_by_parser(mode):
     parser = get_config()

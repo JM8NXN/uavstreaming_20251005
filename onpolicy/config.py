@@ -1,17 +1,6 @@
 import argparse
 
 
-def _parse_fixed_alpha(raw_value):
-    value = float(raw_value)
-    if abs(value + 1.0) < 1e-8:
-        return -1.0
-    if value <= 0.0:
-        raise argparse.ArgumentTypeError(
-            f"--fixed_alpha must be > 0 or exactly -1, got {raw_value}."
-        )
-    return value
-
-
 def get_config():
     """
     The configuration parser for common hyperparameters of all environment. 
@@ -171,7 +160,8 @@ def get_config():
     parser.add_argument("--algorithm_name", type=str,
                         default='mappo', choices=[
                             "rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec",
-                            "idqn", "dqn", "iqn", "cvar_dqn", "rainbow", "rainbow_hybrid", "rmappo_td3_alloc", "lagppo", "lagppo_continuous",
+                            "idqn", "dqn", "iqn", "cvar_dqn", "rainbow", "rainbow_hybrid",
+                            "rmappo_sac_alloc",
                             "sac_discrete", "sac_continuous",
                         ])
 
@@ -351,21 +341,6 @@ def get_config():
                         help="simplex lattice order used to discretize dirichlet allocation for rainbow.")
     parser.add_argument("--rainbow_dirichlet_prior", type=float, default=0.05,
                         help="positive prior added before normalizing rainbow dirichlet codebook actions.")
-    parser.add_argument("--stall_rate_target", type=float, default=0.10,
-                        help="target stall rate for lagrangian PPO style optimization.")
-    parser.add_argument("--lambda_lr", type=float, default=1e-3,
-                        help="learning rate for lagrangian multiplier update.")
-    parser.add_argument("--lagrangian_lambda_init", type=float, default=0.0,
-                        help="initial value of lagrangian multiplier for lagppo.")
-    parser.add_argument("--lagrangian_lambda_max", type=float, default=100.0,
-                        help="upper bound of lagrangian multiplier for lagppo.")
-    parser.add_argument("--cost_critic_lr", type=float, default=-1.0,
-                        help="learning rate for lagppo cost critic (-1 uses critic_lr).")
-    parser.add_argument("--cost_value_loss_coef", type=float, default=0.5,
-                        help="coefficient for lagppo cost critic loss.")
-    parser.add_argument("--cost_gae_lambda", type=float, default=-1.0,
-                        help="gae lambda for lagppo cost return (-1 uses gae_lambda).")
-
     # sac parameters
     parser.add_argument("--sac_actor_lr", type=float, default=3e-4,
                         help="learning rate for SAC actor optimizer.")
@@ -511,14 +486,9 @@ def get_config():
         choices=[
             "equal",
             "maxmin",
-            "alpha_fixed",
-            "alpha_fairness",
-            "residual_continuous",
             "dirichlet",
         ],
         help="Time allocation policy mode for UAV env.")
-    parser.add_argument("--fixed_alpha", type=_parse_fixed_alpha, default=1.0,
-        help="Fixed alpha used by deterministic alpha-fair scheduling; use 1.0 for equal share or -1 for max-min.")
     parser.add_argument("--relay_mode", type=str, default=None,
         choices=["on", "off"],
         help="Whether relay is enabled in UAV env.")
@@ -526,67 +496,10 @@ def get_config():
         choices=["split", "no_split"],
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
-        choices=["greedy_best", "rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"],
-        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_top2 is kept as a legacy alias; rl_all scores every direct/relay link with a shared link scorer; rl_all_crossattn augments rl_all with cross-attention over other link options; rl_all_temporal augments rl_all with temporal attention over recent link observations; rl_all_featureattn replaces the per-link MLP scorer with feature-token self-attention; rl_all_global exposes all UAV/all-link tokens plus a target-UAV query to each link agent.")
+        choices=["greedy_best", "rl_topk", "rl_score"],
+        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_score scores every direct/relay link with a shared link scorer.")
     parser.add_argument("--link_candidate_count", type=int, default=2,
         help="Number of relay candidates exposed to the hierarchical link-selection policy.")
     parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
         help="Enable a centralized critic only for the hierarchical link-selection stage while keeping allocator/QP critics decentralized.")
-    parser.add_argument("--link_attention_heads", type=int, default=4,
-        help="Number of attention heads used by rl_all_crossattn link scorer.")
-    parser.add_argument("--link_attention_layers", type=int, default=1,
-        help="Number of cross-attention refinement layers used by rl_all_crossattn.")
-    parser.add_argument("--link_attention_ffn_mult", type=int, default=2,
-        help="Expansion multiplier for the rl_all_crossattn feed-forward block width.")
-    parser.add_argument("--link_attention_dropout", type=float, default=0.0,
-        help="Dropout applied inside the rl_all_crossattn cross-attention scorer.")
-    parser.add_argument("--link_temporal_history_len", type=int, default=2,
-        help="Number of recent link observations exposed to rl_all_temporal.")
-    parser.add_argument("--link_temporal_heads", type=int, default=1,
-        help="Number of attention heads used by rl_all_temporal link scorer.")
-    parser.add_argument("--link_temporal_layers", type=int, default=1,
-        help="Number of temporal self-attention blocks used by rl_all_temporal.")
-    parser.add_argument("--link_temporal_ffn_mult", type=int, default=1,
-        help="Expansion multiplier for the rl_all_temporal feed-forward block width.")
-    parser.add_argument("--link_temporal_dropout", type=float, default=0.0,
-        help="Dropout applied inside the rl_all_temporal temporal attention scorer.")
-    parser.add_argument("--link_feature_heads", type=int, default=1,
-        help="Number of attention heads used by rl_all_featureattn within each link's feature-token sequence.")
-    parser.add_argument("--link_feature_layers", type=int, default=1,
-        help="Number of self-attention blocks used by rl_all_featureattn within each link.")
-    parser.add_argument("--link_feature_ffn_mult", type=int, default=1,
-        help="Expansion multiplier for the rl_all_featureattn feed-forward block width.")
-    parser.add_argument("--link_feature_dropout", type=float, default=0.0,
-        help="Dropout applied inside the rl_all_featureattn feature-token scorer.")
-    parser.add_argument("--link_global_heads", type=int, default=4,
-        help="Number of attention heads used by rl_all_global over global UAV-link tokens.")
-    parser.add_argument("--link_global_layers", type=int, default=1,
-        help="Number of self-attention blocks used by rl_all_global.")
-    parser.add_argument("--link_global_ffn_mult", type=int, default=2,
-        help="Expansion multiplier for the rl_all_global feed-forward block width.")
-    parser.add_argument("--link_global_dropout", type=float, default=0.0,
-        help="Dropout applied inside the rl_all_global scorer.")
-    parser.add_argument("--allocator_actor_arch", type=str, default="mlp",
-        choices=["mlp", "transformer"],
-        help="Actor architecture for the hierarchical allocator stage. mlp keeps the existing MLP actor; transformer uses UAV-token self-attention for Dirichlet allocation.")
-    parser.add_argument("--allocator_transformer_heads", type=int, default=1,
-        help="Number of attention heads used by the transformer allocator actor.")
-    parser.add_argument("--allocator_transformer_layers", type=int, default=1,
-        help="Number of self-attention blocks used by the transformer allocator actor.")
-    parser.add_argument("--allocator_transformer_ffn_mult", type=int, default=1,
-        help="Expansion multiplier for the transformer allocator feed-forward block width.")
-    parser.add_argument("--allocator_transformer_dropout", type=float, default=0.0,
-        help="Dropout applied inside the transformer allocator actor.")
-    parser.add_argument("--alpha_min", type=float, default=1.0,
-        help="Lower bound of alpha-fairness parameter selected by the allocator agent.")
-    parser.add_argument("--alpha_bins", type=int, default=21,
-        help="Number of discrete bins for allocator alpha action.")
-    parser.add_argument("--alpha_max", type=float, default=10.0,
-        help="Upper bound of alpha-fairness parameter selected by the allocator agent.")
-    parser.add_argument("--residual_mix", type=float, default=0.35,
-        help="Mixture weight between equal share and the residual allocator policy share.")
-    parser.add_argument("--allocator_softmax_temp", type=float, default=1.0,
-        help="Softmax temperature used when converting residual allocator logits into shares.")
-    
-    
     return parser

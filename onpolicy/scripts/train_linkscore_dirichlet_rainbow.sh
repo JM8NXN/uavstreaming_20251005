@@ -1,22 +1,20 @@
 #!/bin/sh
-# RMAPPo hierarchical link-selection training script with a cross-attention rl_all scorer.
-# Reliability observations keep LoS-related signals but omit predicted std.
+# Rainbow hierarchical training for rl_score link selection + dirichlet allocation + QP control.
 
 set -eu
 
-env="uavstream112"
+env="uavstream_journal"
 movement_mode="ts"
-algo="rmappo"
+algo="rainbow"
 time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
-link_selection_mode="rl_all_crossattn"
+link_selection_mode="rl_score"
 link_candidate_count=4
-exp="rl-link-all-crossattn-split-dirichlet-nostd"
+exp="rl-link-score-dirichlet-split-rainbow"
 seed_max=5
 
 gpu="${CUDA_VISIBLE_DEVICES:-0}"
-
 
 echo "movement mode: ${movement_mode}"
 echo "---------------------------------------------"
@@ -31,7 +29,7 @@ for move in ${movement_mode}; do
                         for bandwidth in 20e6; do
                             echo "→ seed ${seed} |"
 
-                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train_uav.py \
+                            CUDA_VISIBLE_DEVICES="${gpu}" python train/train.py \
                                 --wandb_name "jm8nxn-university-of-electro-communications" \
                                 --user_name "jm8nxn-university-of-electro-communications" \
                                 --env_name "${env}" \
@@ -46,37 +44,34 @@ for move in ${movement_mode}; do
                                 --num_agents "${num_agents}" \
                                 --seed "${seed}" \
                                 --n_training_threads 8 \
-                                --n_rollout_threads 40 \
+                                --n_rollout_threads 20 \
                                 --episode_length 200 \
                                 --num_env_steps 10_000_000 \
-                                --gain 0.05 \
-                                --use_feature_normalization \
                                 --hidden_size 128 \
-                                --use_linear_lr_decay \
-                                --lr 1.5e-4 --critic_lr 1.0e-4 \
-                                --ppo_epoch 4 --num_mini_batch 4 \
-                                --clip_param 0.2 \
-                                --max_grad_norm 5.0 \
-                                --entropy_coef 0.01 \
-                                --actor_layer_N 2 \
-                                --critic_layer_N 2 \
-                                --link_attention_heads 4 \
-                                --link_attention_layers 1 \
-                                --link_attention_ffn_mult 2 \
-                                --link_attention_dropout 0.0 \
+                                --layer_N 2 \
+                                --dqn_lr 1e-4 \
+                                --dqn_batch_size 256 \
+                                --dqn_buffer_size 200000 \
+                                --dqn_learning_starts 10000 \
+                                --dqn_target_update_interval 1000 \
+                                --num_quantiles 32 \
+                                --rainbow_n_step 3 \
+                                --rainbow_replay_alpha 0.6 \
+                                --rainbow_replay_beta_start 0.4 \
+                                --rainbow_replay_beta_end 1.0 \
+                                --rainbow_replay_beta_steps 2000000 \
+                                --rainbow_noisy_std_init 0.5 \
+                                --rainbow_dirichlet_lattice_order 3 \
+                                --rainbow_dirichlet_prior 0.05 \
+                                --use_feature_normalization \
                                 --use_eval \
                                 --n_eval_rollout_threads 8 \
                                 --eval_episodes 128 \
-                                --use_centralized_V \
-                                --gae_lambda 0.97 \
                                 --weight_temp_jit "${temp_weight}" \
                                 --weight_space_jit "${sp_weight}" \
                                 --stall_penalty "${stall_penalty}" \
                                 --uav_speed_mps 5.0 \
                                 --total_bandwidth "${bandwidth}" \
-                                --use_statistical_reliability_obs \
-                                --disable_reliability_std_obs \
-                                --use_mappo_for_link_selection \
                                 --uav_tx_psd_mw_per_mhz 5.0
                         done
                     done

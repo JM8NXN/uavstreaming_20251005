@@ -23,7 +23,7 @@ class UAVRainbowHybridRunner:
     """Hybrid runner: Rainbow for link/QP, PPO for the allocator stage."""
 
     _HIER_LINK_SELECTION_MODES = frozenset(
-        ("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global")
+        ("rl_topk", "rl_score")
     )
 
     def __init__(self, config):
@@ -66,7 +66,7 @@ class UAVRainbowHybridRunner:
 
         self.n_uavs = int(self.all_args.num_agents)
         self.use_link_stage = self.all_args.link_selection_mode in self._HIER_LINK_SELECTION_MODES
-        self.use_allocator_stage = self.all_args.time_allocation_mode in ("alpha_fairness", "residual_continuous", "dirichlet")
+        self.use_allocator_stage = self.all_args.time_allocation_mode == "dirichlet"
         self.n_link_agents = self.n_uavs if self.use_link_stage else 0
         self.alloc_agent_id = self.n_link_agents if self.use_allocator_stage else None
         self.qp_agent_offset = self.n_link_agents + (1 if self.use_allocator_stage else 0)

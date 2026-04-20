@@ -11,7 +11,7 @@ from tensorboardX import SummaryWriter
 from onpolicy.utils.separated_buffer import SeparatedReplayBuffer
 from onpolicy.utils.util import update_linear_schedule
 
-_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global"))
+_HIER_LINK_SELECTION_MODES = frozenset(("rl_topk", "rl_score"))
 
 def _t2n(x):
     return x.detach().cpu().numpy()
@@ -68,19 +68,12 @@ class Runner(object):
                 self.save_dir = str(self.run_dir / 'models')
                 if not os.path.exists(self.save_dir):
                     os.makedirs(self.save_dir)
-
-
-        self._is_lagppo_algo = self.algorithm_name in ("lagppo", "lagppo_continuous")
-
         if self.all_args.algorithm_name == "happo":
             from onpolicy.algorithms.happo.happo_trainer import HAPPO as TrainAlgo
             from onpolicy.algorithms.happo.policy import HAPPO_Policy as Policy
         elif self.all_args.algorithm_name == "hatrpo":
             from onpolicy.algorithms.hatrpo.hatrpo_trainer import HATRPO as TrainAlgo
             from onpolicy.algorithms.hatrpo.policy import HATRPO_Policy as Policy
-        elif self._is_lagppo_algo:
-            from onpolicy.algorithms.r_mappo.lag_r_mappo import LagR_MAPPO as TrainAlgo
-            from onpolicy.algorithms.r_mappo.algorithm.rMAPPOPolicy import R_MAPPOPolicy as Policy
         else:
             from onpolicy.algorithms.r_mappo.r_mappo import R_MAPPO as TrainAlgo
             from onpolicy.algorithms.r_mappo.algorithm.rMAPPOPolicy import R_MAPPOPolicy as Policy
@@ -134,11 +127,7 @@ class Runner(object):
         return self.all_args
 
     def _is_allocator_agent(self, agent_id):
-        allocator_modes = {
-            "alpha_fairness",
-            "residual_continuous",
-            "dirichlet",
-        }
+        allocator_modes = {"dirichlet"}
         time_mode = getattr(self.all_args, "time_allocation_mode", None)
         if time_mode not in allocator_modes:
             return False
@@ -172,14 +161,6 @@ class Runner(object):
                                                                 self.buffer[agent_id].masks[-1])
             next_value = _t2n(next_value)
             self.buffer[agent_id].compute_returns(next_value, self.trainer[agent_id].value_normalizer)
-            if self._is_lagppo_algo:
-                next_cost_value = self.trainer[agent_id].get_cost_values(
-                    self.buffer[agent_id].share_obs[-1],
-                    self.buffer[agent_id].rnn_states_critic[-1],
-                    self.buffer[agent_id].masks[-1],
-                )
-                next_cost_value = _t2n(next_cost_value)
-                self.buffer[agent_id].compute_cost_returns(next_cost_value, self.trainer[agent_id].cost_value_normalizer)
 
     def train(self):
         train_infos = [None for _ in range(self.num_agents)]
@@ -238,16 +219,6 @@ class Runner(object):
             torch.save(policy_actor.state_dict(), str(self.save_dir) + "/actor_agent" + str(agent_id) + ".pt")
             policy_critic = self.trainer[agent_id].policy.critic
             torch.save(policy_critic.state_dict(), str(self.save_dir) + "/critic_agent" + str(agent_id) + ".pt")
-            if self._is_lagppo_algo:
-                torch.save(
-                    self.trainer[agent_id].cost_critic.state_dict(),
-                    str(self.save_dir) + "/cost_critic_agent" + str(agent_id) + ".pt",
-                )
-                if self.trainer[agent_id]._use_valuenorm and self.trainer[agent_id].cost_value_normalizer is not None:
-                    torch.save(
-                        self.trainer[agent_id].cost_value_normalizer.state_dict(),
-                        str(self.save_dir) + "/cost_vnorm_agent" + str(agent_id) + ".pt",
-                    )
             if self.trainer[agent_id]._use_valuenorm:
                 policy_vnrom = self.trainer[agent_id].value_normalizer
                 torch.save(policy_vnrom.state_dict(), str(self.save_dir) + "/vnrom_agent" + str(agent_id) + ".pt")
@@ -258,15 +229,6 @@ class Runner(object):
             self.policy[agent_id].actor.load_state_dict(policy_actor_state_dict)
             policy_critic_state_dict = torch.load(str(self.model_dir) + '/critic_agent' + str(agent_id) + '.pt', map_location=self.device)
             self.policy[agent_id].critic.load_state_dict(policy_critic_state_dict)
-            if self._is_lagppo_algo:
-                cost_critic_path = str(self.model_dir) + '/cost_critic_agent' + str(agent_id) + '.pt'
-                if os.path.exists(cost_critic_path):
-                    cost_critic_state_dict = torch.load(cost_critic_path, map_location=self.device)
-                    self.trainer[agent_id].cost_critic.load_state_dict(cost_critic_state_dict)
-                cost_vnorm_path = str(self.model_dir) + '/cost_vnorm_agent' + str(agent_id) + '.pt'
-                if self.trainer[agent_id]._use_valuenorm and self.trainer[agent_id].cost_value_normalizer is not None and os.path.exists(cost_vnorm_path):
-                    cost_vnorm_state_dict = torch.load(cost_vnorm_path, map_location=self.device)
-                    self.trainer[agent_id].cost_value_normalizer.load_state_dict(cost_vnorm_state_dict)
             if self.trainer[agent_id]._use_valuenorm:
                 vnorm_path = str(self.model_dir) + '/vnrom_agent' + str(agent_id) + '.pt'
                 if os.path.exists(vnorm_path):

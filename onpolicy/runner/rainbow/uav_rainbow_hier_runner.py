@@ -15,9 +15,9 @@ class UAVRainbowHierRunner:
     """Rainbow-based hierarchical runner for link -> allocator -> QP UAV control."""
 
     _HIER_LINK_SELECTION_MODES = frozenset(
-        ("rl_topk", "rl_top2", "rl_all", "rl_all_crossattn", "rl_all_temporal", "rl_all_featureattn", "rl_all_global")
+        ("rl_topk", "rl_score")
     )
-    _ALLOCATOR_STAGE_MODES = frozenset(("alpha_fairness", "residual_continuous", "dirichlet"))
+    _ALLOCATOR_STAGE_MODES = frozenset(("dirichlet",))
 
     def __init__(self, config):
         self.all_args = config["all_args"]

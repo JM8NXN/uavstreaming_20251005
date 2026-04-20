@@ -1,4 +1,4 @@
 from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner
-from onpolicy.runner.sac.uav_sac_seq_runner import UAVSACSeqRunner
+from onpolicy.runner.sac.uav_rmappo_sac_hier_runner import UAVRMAPPOSACHierRunner
 
-__all__ = ["UAVSACRunner", "UAVSACSeqRunner"]
+__all__ = ["UAVSACRunner", "UAVRMAPPOSACHierRunner"]

@@ -147,15 +147,7 @@ class UAVRunner(Runner):
         action_log_probs = np.array(np.split(_t2n(action_log_prob), self.n_rollout_threads))
         rnn_states = np.array(np.split(_t2n(rnn_states), self.n_rollout_threads))
         rnn_states_critic = np.array(np.split(_t2n(rnn_states_critic), self.n_rollout_threads))
-        if self.algorithm_name in ("lagppo", "lagppo_continuous"):
-            cost_value = self.trainer.get_cost_values(
-                np.concatenate(self.buffer.share_obs[step]),
-                np.concatenate(self.buffer.rnn_states_critic[step]),
-                np.concatenate(self.buffer.masks[step]),
-            )
-            cost_values = np.array(np.split(_t2n(cost_value), self.n_rollout_threads))
-        else:
-            cost_values = None
+        cost_values = None
         # rearrange action
         if self.envs.action_space[0].__class__.__name__ == 'MultiDiscrete':
             actions_env = actions
