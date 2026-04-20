@@ -46,7 +46,7 @@ from onpolicy.envs.env_wrappers import SubprocVecEnv, DummyVecEnv
 
 """Train script for UAVs."""
 HIER_ALLOCATOR_MODES = ("dirichlet",)
-HIER_LINK_SELECTION_MODES = ("rl_topk", "rl_score")
+HIER_LINK_SELECTION_MODES = ("rl_score",)
 
 
 def _is_hier_link_mode(all_args):
@@ -152,12 +152,10 @@ def main(args):
     if all_args.use_mappo_for_link_selection and not is_hier_link_mode:
         raise ValueError(
             "--use_mappo_for_link_selection is supported only with "
-            "--link_selection_mode rl_topk or rl_score."
+            "--link_selection_mode rl_score."
         )
 
     if uses_hier_runner:
-        if int(all_args.link_candidate_count) < 1:
-            raise ValueError("--link_candidate_count must be >= 1 when hierarchical UAV link candidates are enabled.")
         if all_args.algorithm_name not in ("rmappo", "rainbow", "rainbow_hybrid", "rmappo_sac_alloc"):
             raise ValueError(
                 "Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo, "

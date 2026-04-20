@@ -38,7 +38,7 @@ def _make_args(
     tmp_path,
     use_mappo_for_link_selection=False,
     time_allocation_mode="dirichlet",
-    link_selection_mode="rl_topk",
+    link_selection_mode="rl_score",
 ):
     return Namespace(
         env_name="uavstreaming",
@@ -142,7 +142,6 @@ def _make_args(
         relay_mode="on",
         tile_split_mode="split",
         link_selection_mode=link_selection_mode,
-        link_candidate_count=2,
         use_mappo_for_link_selection=use_mappo_for_link_selection,
         alpha_min=1.0,
         alpha_bins=5,
@@ -168,7 +167,7 @@ def _make_runner(
     tmp_path,
     use_mappo_for_link_selection=False,
     time_allocation_mode="dirichlet",
-    link_selection_mode="rl_topk",
+    link_selection_mode="rl_score",
 ):
     args = _make_args(
         tmp_path,

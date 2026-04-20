@@ -25,7 +25,7 @@ from onpolicy.envs.uav.core.scheduler import (
 )
 
 
-def test_compute_link_option_summary_orders_topk_candidates():
+def test_compute_link_option_summary_orders_relay_candidates():
     direct_snr = np.array([3.0, 3.0, 3.0, 3.0], dtype=np.float64)
     relay_u2u = np.array(
         [
@@ -62,16 +62,16 @@ def test_compute_link_option_summary_orders_topk_candidates():
             snr_p2u=snr_p2u,
             snr_u2u=snr_u2u,
             relay_enabled=True,
-            topk=2,
         )
     )
 
-    assert relay_candidates.shape == (4, 2)
-    assert link_option_pred.shape == (4, 3)
-    assert link_option_real.shape == (4, 3)
-    assert relay_candidates[0].tolist() == [1, 2]
+    assert relay_candidates.shape == (4, 3)
+    assert link_option_pred.shape == (4, 4)
+    assert link_option_real.shape == (4, 4)
+    assert relay_candidates[0].tolist() == [1, 2, 3]
     assert np.isclose(link_option_pred[0, 0], np.log2(1.0 + direct_snr[0]))
-    assert link_option_pred[0, 1] > link_option_pred[0, 2] > link_option_pred[0, 0]
+    assert link_option_pred[0, 1] > link_option_pred[0, 2] > link_option_pred[0, 3]
+    assert link_option_pred[0, 1] > link_option_pred[0, 0]
     assert best_relay[0] == 1
     assert relay_mode[0] == 1
     assert greedy_idx[0] == 1
@@ -94,7 +94,6 @@ def test_compute_link_option_summary_returns_rates_from_spectral_efficiency():
         snr_p2u=snr_p2u,
         snr_u2u=snr_u2u,
         relay_enabled=True,
-        topk=1,
     )
 
     direct_rate = total_bandwidth * np.log2(1.0 + 3.0)
@@ -104,15 +103,17 @@ def test_compute_link_option_summary_returns_rates_from_spectral_efficiency():
         np.log2(1.0 + 9.0) + np.log2(1.0 + 5.0)
     )
 
-    assert np.allclose(link_option_pred[:, 0], direct_rate)
-    assert np.allclose(link_option_real[:, 0], direct_rate)
-    assert np.allclose(link_option_pred[:, 1], relay_rate)
-    assert np.allclose(link_option_real[:, 1], relay_rate)
+    assert np.allclose(np.diag(link_option_pred), direct_rate)
+    assert np.allclose(np.diag(link_option_real), direct_rate)
+    assert np.allclose(link_option_pred[0, 1], relay_rate)
+    assert np.allclose(link_option_pred[1, 0], relay_rate)
+    assert np.allclose(link_option_real[0, 1], relay_rate)
+    assert np.allclose(link_option_real[1, 0], relay_rate)
     assert np.allclose(best_pred, np.maximum(direct_rate, relay_rate))
     assert np.allclose(best_real, np.maximum(direct_rate, relay_rate))
 
 
-def test_compute_link_option_summary_pads_when_not_enough_relays():
+def test_compute_link_option_summary_handles_single_uav():
     def snr_p2u(i_uav, j_pilot, use_prev):
         return 5.0
 
@@ -127,11 +128,10 @@ def test_compute_link_option_summary_pads_when_not_enough_relays():
             snr_p2u=snr_p2u,
             snr_u2u=snr_u2u,
             relay_enabled=True,
-            topk=2,
         )
     )
 
-    assert relay_candidates.tolist() == [[0, 0]]
+    assert relay_candidates.tolist() == [[0]]
     assert np.allclose(link_option_pred[0], link_option_pred[0, 0])
     assert np.allclose(link_option_real[0], link_option_real[0, 0])
     assert best_relay.tolist() == [0]
@@ -140,7 +140,7 @@ def test_compute_link_option_summary_pads_when_not_enough_relays():
     assert np.allclose(best_pred, best_real)
 
 
-def test_compute_link_option_summary_respects_requested_topk():
+def test_compute_link_option_summary_exposes_all_relays():
     direct_snr = np.array([3.0, 3.0, 3.0, 3.0], dtype=np.float64)
     relay_u2u = np.array(
         [
@@ -168,7 +168,6 @@ def test_compute_link_option_summary_respects_requested_topk():
         snr_p2u=snr_p2u,
         snr_u2u=snr_u2u,
         relay_enabled=True,
-        topk=3,
     )
 
     assert relay_candidates.shape == (4, 3)

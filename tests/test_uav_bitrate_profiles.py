@@ -35,7 +35,6 @@ def _make_env_args(bitrate_profile="scene3"):
         relay_mode="on",
         tile_split_mode="split",
         link_selection_mode="greedy_best",
-        link_candidate_count=2,
         num_agents=4,
         episode_length=4,
         movement_mode="sweep",

@@ -4,7 +4,7 @@ This repository contains a multi-agent UAV video-streaming environment and train
 
 For the UAV experiments, the wireless resource model is intentionally abstracted as an OFDMA-based share-relaxed model: each step uses a frequency-flat effective link over the total bandwidth, and the scheduler allocates continuous orthogonal resource shares over the bandwidth-time resource without explicit RB-level scheduling or frequency selectivity.
 
-The main training entrypoint is [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py). The repository supports `equal`, `maxmin`, and `dirichlet` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_topk` and `rl_score`. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
+The main training entrypoint is [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py). The repository supports `equal`, `maxmin`, and `dirichlet` allocation, relay on/off, tile-split vs. single-QP encoding, and hierarchical RL-based link selection via `rl_score`. Representative experiment scripts are provided under [onpolicy/scripts](onpolicy/scripts), and the supported algorithms include both shared-policy multi-agent methods and independent learner variants.
 
 This repository is adapted from the MAPPO/on-policy codebase and extended for UAV streaming experiments.
 
@@ -12,7 +12,7 @@ This repository is adapted from the MAPPO/on-policy codebase and extended for UA
 
 - UAV streaming environment variants under [onpolicy/envs/uav](onpolicy/envs/uav)
 - On-policy and off-policy training support through [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py)
-- Hierarchical top-k relay link selection via `rl_topk`
+- Hierarchical all-link relay scoring via `rl_score`
 - Unit tests for the link scheduler and hierarchical link environment
 
 ## Repository layout
@@ -85,8 +85,8 @@ python onpolicy/scripts/train/train.py \
 Representative shell-script entrypoints:
 
 - [train_proposal_hotspot.sh](onpolicy/scripts/train_proposal_hotspot.sh): hotspot RMAPPO run with equal allocation, relay enabled, and tile split
-- [train_linkscore.sh](onpolicy/scripts/train_linkscore.sh): hierarchical link-selection run with `rl_topk` and tile split
-- [train_linkscore_qp.sh](onpolicy/scripts/train_linkscore_qp.sh): hierarchical link-selection run with `rl_topk` and single-QP encoding
+- [train_linkscore_dirichlet.sh](onpolicy/scripts/train_linkscore_dirichlet.sh): hierarchical `rl_score` run with a Dirichlet allocator
+- [train_linkscore_equal_compare.sh](onpolicy/scripts/train_linkscore_equal_compare.sh): hierarchical `rl_score` comparison run with equal allocation
 
 ## Experiment modes and important flags
 
@@ -98,9 +98,8 @@ Representative shell-script entrypoints:
 - `resource_model`: `ofdma_share_relaxed` for the current OFDMA-based share-relaxed abstraction over the total bandwidth-time resource; this is the only supported UAV resource model in the current codebase
 - `relay_mode`: `on` or `off` to enable or disable relay transmission
 - `tile_split_mode`: `split` for tile-wise encoding or `no_split` for single-QP encoding
-- `link_selection_mode`: `greedy_best` for heuristic link selection, `rl_topk` for top-k candidate selection, or `rl_score` for shared-scoring link selection across all direct/relay links
-- `link_candidate_count`: number of relay candidates exposed when `link_selection_mode=rl_topk`
-- `use_mappo_for_link_selection`: when used with `rl_topk` or `rl_score`, enables a centralized critic only for the link-selection stage; allocator and QP stages stay decentralized
+- `link_selection_mode`: `greedy_best` for heuristic link selection or `rl_score` for shared-scoring link selection across all direct/relay links
+- `use_mappo_for_link_selection`: when used with `rl_score`, enables a centralized critic only for the link-selection stage; allocator and QP stages stay decentralized
 See [onpolicy/config.py](onpolicy/config.py) for the full argument list.
 
 ## Mode constraints and caveats
@@ -114,9 +113,7 @@ Resource-model caveat:
 
 The CLI accepts many combinations, but [onpolicy/scripts/train/train.py](onpolicy/scripts/train/train.py) enforces additional constraints:
 
-- `rl_topk` currently supports only discrete `rmappo`
-- `rl_topk` requires `link_candidate_count >= 1`
-- `rl_topk` ignores the global `use_centralized_V` runner setting; use `--use_mappo_for_link_selection` to enable only-link CTDE
+- `rl_score` ignores the global `use_centralized_V` runner setting; use `--use_mappo_for_link_selection` to enable only-link CTDE
 Important CLI caveat:
 
 - Several legacy flags in [onpolicy/config.py](onpolicy/config.py) use `argparse` `store_false`, so passing the flag disables the feature even if the name sounds positive.

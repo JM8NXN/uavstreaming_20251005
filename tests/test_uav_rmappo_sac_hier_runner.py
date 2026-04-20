@@ -120,7 +120,6 @@ def _make_args(tmp_path, model_dir=None):
         relay_mode="on",
         tile_split_mode="split",
         link_selection_mode="rl_score",
-        link_candidate_count=2,
         use_mappo_for_link_selection=False,
         alpha_min=1.0,
         alpha_bins=5,

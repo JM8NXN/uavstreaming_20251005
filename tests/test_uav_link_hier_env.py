@@ -29,7 +29,6 @@ def _make_args(
     tile_split_mode="split",
     time_allocation_mode="equal",
     num_agents=4,
-    link_candidate_count=2,
     fixed_alpha=1.0,
     residual_mix=0.35,
     allocator_softmax_temp=1.0,
@@ -39,8 +38,7 @@ def _make_args(
         fixed_alpha=fixed_alpha,
         relay_mode="on",
         tile_split_mode=tile_split_mode,
-        link_selection_mode="rl_topk",
-        link_candidate_count=link_candidate_count,
+        link_selection_mode="rl_score",
         num_agents=num_agents,
         episode_length=4,
         movement_mode="ts",
@@ -319,91 +317,8 @@ def test_link_obs_matches_geometry():
     env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
     obs = env.reset_link()
 
-    assert obs.shape == (env.n_uavs, 17)
+    assert obs.shape == (env.n_uavs, env.n_uavs * env.link_feature_dim)
     assert env.share_observation_space[0].shape == (env.n_uavs * env.link_obs_dim,)
-    cand0 = int(env.relay_candidates[0, 0])
-    cand1 = int(env.relay_candidates[0, 1])
-    expected = np.array(
-        [
-            env.p2u_distance[0, 0] / env.scale_distance,
-            env.angles_deg[0, 0] / env.scale_degree,
-            env.u2u_distance[0, cand0] / env.scale_distance,
-            env.p2u_distance[0, cand0] / env.scale_distance,
-            env.angles_deg[0, cand0] / env.scale_degree,
-            env.u2u_distance[0, cand1] / env.scale_distance,
-            env.p2u_distance[0, cand1] / env.scale_distance,
-            env.angles_deg[0, cand1] / env.scale_degree,
-            env.link_option_pred[0, 0] / env.scale_transmission_rate,
-            env.link_option_pred[0, 1] / env.scale_transmission_rate,
-            env.link_option_pred[0, 2] / env.scale_transmission_rate,
-            env.link_option_current_los_flag[0, 0],
-            env.link_option_current_los_flag[0, 1],
-            env.link_option_current_los_flag[0, 2],
-            env.link_option_pred_nlos_prob[0, 0],
-            env.link_option_pred_nlos_prob[0, 1],
-            env.link_option_pred_nlos_prob[0, 2],
-        ],
-        dtype=np.float32,
-    )
-    assert np.allclose(obs[0], expected)
-
-
-def test_stage_order_is_enforced():
-    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
-    env.reset_link()
-    with pytest.raises(RuntimeError):
-        env.step_qp([[0, 0, 0, 0, 0] for _ in range(env.n_uavs)])
-
-
-def test_link_candidate_count_controls_obs_actions_and_stats():
-    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", link_candidate_count=3))
-    obs = env.reset_link()
-
-    assert env.n_link_candidates == 3
-    assert env.link_obs_dim == 23
-    assert obs.shape == (env.n_uavs, env.link_obs_dim)
-    assert env.action_space[0].n == 4
-    assert np.allclose(
-        obs[0, 11:15],
-        env.link_option_pred[0] / env.scale_transmission_rate,
-    )
-
-    _ = env.step_link([[3] for _ in range(env.n_uavs)])
-    stats = env.get_stats()
-    assert "link_cand3_ratio" in stats
-
-
-def test_statistical_reliability_obs_is_enabled_by_default_for_dirichlet_topk():
-    env = UAVStreamLinkHierEnv(
-        _make_args(
-            tile_split_mode="split",
-            time_allocation_mode="dirichlet",
-            link_candidate_count=3,
-        )
-    )
-    link_obs = env.reset_link()
-
-    assert env.use_statistical_reliability_obs is True
-    assert env.link_feature_dim == 7
-    assert env.link_obs_dim == 23
-    assert link_obs.shape == (env.n_uavs, env.link_obs_dim)
-
-    alloc_obs = env.step_link(np.zeros((env.n_uavs, 1), dtype=np.int64))
-    assert alloc_obs.shape == (11 * env.n_uavs,)
-
-
-def test_rl_score_uses_all_links_with_direct_flag_features():
-    args = _make_args(tile_split_mode="split", num_agents=4)
-    args.link_selection_mode = "rl_score"
-    env = UAVStreamLinkHierEnv(args)
-    obs = env.reset_link()
-
-    assert env.n_link_options == env.n_uavs
-    assert env.link_feature_dim == 7
-    assert env.link_obs_dim == env.n_uavs * env.link_feature_dim
-    assert obs.shape == (env.n_uavs, env.link_obs_dim)
-    assert env.action_space[0].n == env.n_uavs
-
     first_link = obs[0, :env.link_feature_dim]
     assert first_link[0] == pytest.approx(1.0)
     assert first_link[1] == pytest.approx(0.0)
@@ -413,7 +328,65 @@ def test_rl_score_uses_all_links_with_direct_flag_features():
     assert first_link[5] == pytest.approx(env.link_option_current_los_flag[0, 0])
     assert first_link[6] == pytest.approx(env.link_option_pred_nlos_prob[0, 0])
 
-    second_link = obs[0, env.link_feature_dim:2 * env.link_feature_dim]
+
+def test_stage_order_is_enforced():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split"))
+    env.reset_link()
+    with pytest.raises(RuntimeError):
+        env.step_qp([[0, 0, 0, 0, 0] for _ in range(env.n_uavs)])
+
+
+def test_link_stats_track_selected_partners():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", num_agents=4))
+    obs = env.reset_link()
+
+    assert env.link_obs_dim == env.n_uavs * env.link_feature_dim
+    assert obs.shape == (env.n_uavs, env.link_obs_dim)
+    assert env.action_space[0].n == env.n_uavs
+
+    _ = env.step_link([[3] for _ in range(env.n_uavs)])
+    stats = env.get_stats()
+    assert "link_partner3_ratio" in stats
+
+
+def test_statistical_reliability_obs_is_enabled_by_default_for_dirichlet_rl_score():
+    env = UAVStreamLinkHierEnv(
+        _make_args(
+            tile_split_mode="split",
+            time_allocation_mode="dirichlet",
+            num_agents=4,
+        )
+    )
+    link_obs = env.reset_link()
+
+    assert env.use_statistical_reliability_obs is True
+    assert env.link_feature_dim == 7
+    assert env.link_obs_dim == env.n_uavs * env.link_feature_dim
+    assert link_obs.shape == (env.n_uavs, env.link_obs_dim)
+
+    alloc_obs = env.step_link(np.arange(env.n_uavs, dtype=np.int64).reshape(env.n_uavs, 1))
+    assert alloc_obs.shape == (11 * env.n_uavs,)
+
+def test_rl_score_uses_all_links_with_direct_flag_features():
+    env = UAVStreamLinkHierEnv(_make_args(tile_split_mode="split", num_agents=4))
+    link_obs = env.reset_link()
+
+    assert env.n_link_options == env.n_uavs
+    assert env.link_feature_dim == 7
+    assert env.link_obs_dim == env.n_uavs * env.link_feature_dim
+    assert link_obs.shape == (env.n_uavs, env.link_obs_dim)
+    assert env.action_space[0].n == env.n_uavs
+
+    first_link = link_obs[0, :env.link_feature_dim]
+    assert first_link[0] == pytest.approx(1.0)
+    assert first_link[1] == pytest.approx(0.0)
+    assert first_link[2] == pytest.approx(env.p2u_distance[0, 0] / env.scale_distance)
+    assert first_link[3] == pytest.approx(env.angles_deg[0, 0] / env.scale_degree)
+    assert first_link[4] == pytest.approx(env.link_option_pred[0, 0] / env.scale_transmission_rate)
+    assert first_link[5] == pytest.approx(env.link_option_current_los_flag[0, 0])
+    assert first_link[6] == pytest.approx(env.link_option_pred_nlos_prob[0, 0])
+
+    second_link = link_obs[0, env.link_feature_dim:2 * env.link_feature_dim]
     assert second_link[0] == pytest.approx(0.0)
     assert second_link[1] == pytest.approx(env.u2u_distance[0, 1] / env.scale_distance)
     assert second_link[5] == pytest.approx(env.link_option_current_los_flag[0, 1])
@@ -423,26 +396,6 @@ def test_rl_score_uses_all_links_with_direct_flag_features():
     stats = env.get_stats()
     assert "link_partner0_ratio" in stats
     assert stats["link_direct_ratio"] == pytest.approx(1.0 / env.episode_limit)
-
-
-def test_statistical_reliability_obs_is_enabled_by_default_for_dirichlet_rl_score():
-    args = _make_args(
-        tile_split_mode="split",
-        time_allocation_mode="dirichlet",
-        num_agents=4,
-    )
-    args.link_selection_mode = "rl_score"
-    env = UAVStreamLinkHierEnv(args)
-    link_obs = env.reset_link()
-
-    assert env.use_statistical_reliability_obs is True
-    assert env.link_feature_dim == 7
-    assert env.link_obs_dim == env.n_uavs * env.link_feature_dim
-    assert link_obs.shape == (env.n_uavs, env.link_obs_dim)
-
-    _ = env.step_link(np.arange(env.n_uavs, dtype=np.int64).reshape(env.n_uavs, 1))
-    qp_obs = env.step_allocator(np.full(env.n_uavs, 1.0 / env.n_uavs, dtype=np.float32))
-    assert qp_obs.shape == (env.n_uavs, env._qp_obs_dim)
 
 
 def test_allocator_stage_is_optional():

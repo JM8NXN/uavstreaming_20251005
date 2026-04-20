@@ -56,7 +56,6 @@ class UAVStreamCoreEnv(gym.Env):
                 "theta_H_deg",
                 "phi_S_deg",
                 "phi_N_deg",
-                "link_candidate_count",
             ),
             owner=self.__class__.__name__,
         )
@@ -349,16 +348,14 @@ class UAVStreamCoreEnv(gym.Env):
         self.agent_relay_flag   = np.zeros(self.n_uavs, dtype=bool)
         self.relay_actions      = np.zeros(self.n_uavs, dtype=int)
         self.relay_uav          = np.zeros(self.n_uavs, dtype=int)
-        self.n_link_candidates = int(args.link_candidate_count)
-        if self.n_link_candidates < 1:
-            raise ValueError(f"link_candidate_count must be >= 1, got {self.n_link_candidates}.")
+        n_relay_options = max(self.n_uavs - 1, 1)
         self.relay_candidates = np.tile(
             np.arange(self.n_uavs, dtype=int).reshape(-1, 1),
-            (1, self.n_link_candidates),
+            (1, n_relay_options),
         )
         self.relay_uav_candidate = self.relay_uav.reshape(-1, 1)
-        self.link_option_pred = np.zeros((self.n_uavs, self.n_link_candidates + 1), dtype=np.float64)
-        self.link_option_real = np.zeros((self.n_uavs, self.n_link_candidates + 1), dtype=np.float64)
+        self.link_option_pred = np.zeros((self.n_uavs, self.n_uavs), dtype=np.float64)
+        self.link_option_real = np.zeros((self.n_uavs, self.n_uavs), dtype=np.float64)
         self.greedy_link_idx = np.zeros(self.n_uavs, dtype=int)
         self.selected_link_idx = np.zeros(self.n_uavs, dtype=int)
         self._uav_indices = np.arange(self.n_uavs, dtype=np.int64)
@@ -1293,7 +1290,6 @@ class UAVStreamCoreEnv(gym.Env):
             relay_enabled=relay_enabled,
             snr_p2u=self._snr_p2u,
             snr_u2u=self._snr_u2u,
-            topk=self.n_link_candidates,
             return_link_options=True,
         )
 

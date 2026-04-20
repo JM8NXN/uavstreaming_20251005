@@ -496,10 +496,8 @@ def get_config():
         choices=["split", "no_split"],
         help="Tile encoding mode in UAV env.")
     parser.add_argument("--link_selection_mode", type=str, default="greedy_best",
-        choices=["greedy_best", "rl_topk", "rl_score"],
-        help="Link selection policy mode for UAV env. rl_topk uses a configurable candidate count via --link_candidate_count; rl_score scores every direct/relay link with a shared link scorer.")
-    parser.add_argument("--link_candidate_count", type=int, default=2,
-        help="Number of relay candidates exposed to the hierarchical link-selection policy.")
+        choices=["greedy_best", "rl_score"],
+        help="Link selection policy mode for UAV env. rl_score scores every direct/relay link with a shared link scorer.")
     parser.add_argument("--use_mappo_for_link_selection", action="store_true", default=False,
         help="Enable a centralized critic only for the hierarchical link-selection stage while keeping allocator/QP critics decentralized.")
     return parser

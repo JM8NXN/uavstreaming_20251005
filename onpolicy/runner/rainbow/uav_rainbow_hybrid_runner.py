@@ -23,7 +23,7 @@ class UAVRainbowHybridRunner:
     """Hybrid runner: Rainbow for link/QP, PPO for the allocator stage."""
 
     _HIER_LINK_SELECTION_MODES = frozenset(
-        ("rl_topk", "rl_score")
+        ("rl_score",)
     )
 
     def __init__(self, config):

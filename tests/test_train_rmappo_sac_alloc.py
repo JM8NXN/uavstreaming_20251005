@@ -47,7 +47,6 @@ def _base_cli_args():
         "--relay_mode", "on",
         "--tile_split_mode", "split",
         "--link_selection_mode", "rl_score",
-        "--link_candidate_count", "2",
         "--use_wandb",
     ]
 

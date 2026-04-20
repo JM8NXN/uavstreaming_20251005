@@ -10,7 +10,6 @@ time_allocation_mode="dirichlet"
 relay_mode="on"
 tile_split_mode="split"
 link_selection_mode="greedy_best"
-link_candidate_count=4
 exp="greedy-link-dirichlet-split"
 seed_max=5
 
@@ -40,7 +39,6 @@ for move in ${movement_mode}; do
                                 --relay_mode "${relay_mode}" \
                                 --tile_split_mode "${tile_split_mode}" \
                                 --link_selection_mode "${link_selection_mode}" \
-                                --link_candidate_count "${link_candidate_count}" \
                                 --num_agents "${num_agents}" \
                                 --seed "${seed}" \
                                 --n_training_threads 8 \

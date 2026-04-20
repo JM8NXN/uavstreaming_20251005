@@ -138,7 +138,6 @@ def compute_link_option_summary(
     snr_p2u: Callable[[int, int, bool], float],
     snr_u2u: Callable[[int, int, bool], float],
     relay_enabled: bool,
-    topk: int = 2,
 ) -> Tuple[
     np.ndarray,
     np.ndarray,
@@ -150,7 +149,7 @@ def compute_link_option_summary(
     np.ndarray,
 ]:
     u = int(n_uavs)
-    k = max(1, int(topk))
+    n_relay_options = max(u - 1, 1)
 
     direct_pred_eta = _compute_direct_spectral_efficiency_vector(
         n_uavs=u,
@@ -183,14 +182,16 @@ def compute_link_option_summary(
     relay_pred_rate = _rate_from_spectral_efficiency(relay_pred_eta, total_bandwidth)
     relay_real_rate = _rate_from_spectral_efficiency(relay_real_eta, total_bandwidth)
 
-    relay_candidates = np.zeros((u, k), dtype=int)
-    link_option_pred = np.zeros((u, k + 1), dtype=np.float64)
-    link_option_real = np.zeros((u, k + 1), dtype=np.float64)
+    relay_candidates = np.broadcast_to(np.arange(u, dtype=int)[:, None], (u, n_relay_options)).copy()
+    link_option_pred = relay_pred_rate.copy()
+    link_option_real = relay_real_rate.copy()
+    link_option_pred[np.arange(u), np.arange(u)] = direct_pred_rate
+    link_option_real[np.arange(u), np.arange(u)] = direct_real_rate
     best_relay = np.arange(u, dtype=int)
     relay_mode = np.zeros(u, dtype=int)
     best_pred = direct_pred_rate.copy()
     best_real = direct_real_rate.copy()
-    greedy_link_idx = np.zeros(u, dtype=int)
+    greedy_link_idx = np.arange(u, dtype=int)
     scheduling_metric = direct_pred_eta.copy()
 
     for j in range(u):
@@ -202,21 +203,8 @@ def compute_link_option_summary(
             if idx != j and np.isfinite(row[idx])
         ]
 
-        top_relays = ranked[:k]
-        if len(top_relays) < k:
-            top_relays.extend([j] * (k - len(top_relays)))
-
-        relay_candidates[j] = np.asarray(top_relays, dtype=int)
-        link_option_pred[j, 0] = direct_pred_rate[j]
-        link_option_real[j, 0] = direct_real_rate[j]
-
-        for cand_slot, relay_idx in enumerate(top_relays, start=1):
-            if relay_idx == j:
-                link_option_pred[j, cand_slot] = direct_pred_rate[j]
-                link_option_real[j, cand_slot] = direct_real_rate[j]
-            else:
-                link_option_pred[j, cand_slot] = relay_pred_rate[j, relay_idx]
-                link_option_real[j, cand_slot] = relay_real_rate[j, relay_idx]
+        if ranked:
+            relay_candidates[j, : len(ranked)] = np.asarray(ranked, dtype=int)
 
         if ranked:
             relay_best = int(ranked[0])
@@ -227,19 +215,17 @@ def compute_link_option_summary(
                 scheduling_metric[j] = relay_best_pred_eta
                 best_pred[j] = float(relay_pred_rate[j, relay_best])
                 best_real[j] = float(relay_real_rate[j, relay_best])
-                greedy_link_idx[j] = 1
+                greedy_link_idx[j] = relay_best
 
     if not relay_enabled:
         relay_candidates[:] = np.arange(u, dtype=int)[:, None]
-        if k > 1:
-            relay_candidates[:, 1:] = np.arange(u, dtype=int)[:, None]
-        link_option_pred[:, 1:] = direct_pred_rate[:, None]
-        link_option_real[:, 1:] = direct_real_rate[:, None]
+        link_option_pred[:] = direct_pred_rate[:, None]
+        link_option_real[:] = direct_real_rate[:, None]
         relay_mode[:] = 0
         best_relay[:] = np.arange(u, dtype=int)
         best_pred[:] = direct_pred_rate
         best_real[:] = direct_real_rate
-        greedy_link_idx[:] = 0
+        greedy_link_idx[:] = np.arange(u, dtype=int)
 
     return (
         relay_candidates,
@@ -272,7 +258,6 @@ def compute_relay_decision(
         snr_p2u=snr_p2u,
         snr_u2u=snr_u2u,
         relay_enabled=relay_enabled,
-        topk=2,
     )
     return best_relay, relay_mode, best_pred
 
@@ -342,7 +327,6 @@ def apply_schedule(
     share_mode: str,
     fixed_alpha: Optional[float] = None,
     relay_enabled: bool,
-    topk: int = 2,
     total_bandwidth: Optional[float] = None,
     snr_p2u: Optional[Callable[[int, int, bool], float]] = None,
     snr_u2u: Optional[Callable[[int, int, bool], float]] = None,
@@ -389,7 +373,6 @@ def apply_schedule(
         snr_p2u=snr_p2u_fn,
         snr_u2u=snr_u2u_fn,
         relay_enabled=relay_enabled,
-        topk=topk,
     )
 
     if share_mode == "equal":
