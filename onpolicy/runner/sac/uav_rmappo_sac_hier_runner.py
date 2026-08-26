@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import wandb
 
+from onpolicy.algorithms.iddpg.ddpg_continuous_agent import DDPGContinuousAgent
 from onpolicy.algorithms.isac.sac_continuous_agent import SACContinuousAgent
 from onpolicy.runner.separated.base_runner import Runner
 from onpolicy.utils.offpolicy_replay_buffer import OffPolicyReplayBuffer
@@ -19,10 +20,14 @@ def _t2n(x):
 
 
 class UAVRMAPPOSACHierRunner(Runner):
-    """Hierarchical runner with PPO link/QP policies and a SAC allocator."""
+    """Hierarchical runner with PPO link/QP policies and an off-policy allocator."""
 
     def __init__(self, config):
         all_args = config["all_args"]
+        self.allocator_algorithm = (
+            "ddpg" if all_args.algorithm_name == "rmappo_ddpg_alloc" else "sac"
+        )
+        self.runner_tag = f"rmappo_{self.allocator_algorithm}_alloc"
         self.n_uavs = int(all_args.num_agents)
         self.use_link_stage = getattr(all_args, "link_selection_mode", "greedy_best") in _HIER_LINK_SELECTION_MODES
         self.use_allocator_stage = all_args.time_allocation_mode == "dirichlet"
@@ -33,9 +38,11 @@ class UAVRMAPPOSACHierRunner(Runner):
         self.qp_agent_ids = list(range(self.qp_agent_offset, self.qp_agent_offset + self.n_uavs))
 
         if not self.use_link_stage:
-            raise ValueError("rmappo_sac_alloc requires a hierarchical link-selection mode such as rl_score.")
+            raise ValueError(
+                f"{self.runner_tag} requires a hierarchical link-selection mode such as rl_score."
+            )
         if not self.use_allocator_stage:
-            raise ValueError("rmappo_sac_alloc requires --time_allocation_mode dirichlet.")
+            raise ValueError(f"{self.runner_tag} requires --time_allocation_mode dirichlet.")
 
         original_model_dir = all_args.model_dir
         all_args.model_dir = None
@@ -64,13 +71,15 @@ class UAVRMAPPOSACHierRunner(Runner):
             self._bind_shared_group(self.link_agent_ids)
             self._bind_shared_group(self.qp_agent_ids)
             print(
-                f"[rmappo_sac_alloc] shared policy enabled for link agents {self.link_agent_ids} "
-                f"and QP agents {self.qp_agent_ids}; allocator stays SAC-separated."
+                f"[{self.runner_tag}] shared policy enabled for link agents {self.link_agent_ids} "
+                f"and QP agents {self.qp_agent_ids}; allocator stays "
+                f"{self.allocator_algorithm.upper()}-separated."
             )
         else:
             print(
-                f"[rmappo_sac_alloc] separated PPO policies for link agents {self.link_agent_ids} "
-                f"and QP agents {self.qp_agent_ids}; allocator stays SAC-separated."
+                f"[{self.runner_tag}] separated PPO policies for link agents {self.link_agent_ids} "
+                f"and QP agents {self.qp_agent_ids}; allocator stays "
+                f"{self.allocator_algorithm.upper()}-separated."
             )
 
         self._policy_groups = self._build_policy_groups()
@@ -83,7 +92,10 @@ class UAVRMAPPOSACHierRunner(Runner):
 
         alloc_obs_space = self.envs.observation_space[self.alloc_agent_id]
         alloc_action_space = self.envs.action_space[self.alloc_agent_id]
-        self.alloc_agent = SACContinuousAgent(
+        allocator_agent_cls = (
+            DDPGContinuousAgent if self.allocator_algorithm == "ddpg" else SACContinuousAgent
+        )
+        self.alloc_agent = allocator_agent_cls(
             self.all_args,
             alloc_obs_space,
             alloc_action_space,
@@ -92,16 +104,26 @@ class UAVRMAPPOSACHierRunner(Runner):
         )
         self.alloc_obs_dim = self.alloc_agent.obs_dim
         self.alloc_action_dim = self.alloc_agent.action_dim
+        allocator_buffer_size = int(
+            self.all_args.ddpg_buffer_size
+            if self.allocator_algorithm == "ddpg"
+            else self.all_args.sac_buffer_size
+        )
         self.alloc_buffer = OffPolicyReplayBuffer(
-            capacity=self.all_args.sac_buffer_size,
+            capacity=allocator_buffer_size,
             obs_dim=self.alloc_obs_dim,
             action_dim=self.alloc_action_dim,
             action_dtype="float32",
         )
 
-        self.sac_learning_starts = int(self.all_args.sac_learning_starts)
-        self.sac_train_interval = max(1, int(self.all_args.sac_train_interval))
-        self.sac_gradient_steps = max(1, int(self.all_args.sac_gradient_steps))
+        if self.allocator_algorithm == "ddpg":
+            self.allocator_learning_starts = int(self.all_args.ddpg_learning_starts)
+            self.allocator_train_interval = max(1, int(self.all_args.ddpg_train_interval))
+            self.allocator_gradient_steps = max(1, int(self.all_args.ddpg_gradient_steps))
+        else:
+            self.allocator_learning_starts = int(self.all_args.sac_learning_starts)
+            self.allocator_train_interval = max(1, int(self.all_args.sac_train_interval))
+            self.allocator_gradient_steps = max(1, int(self.all_args.sac_gradient_steps))
 
         self._env_step_count = 0
         self._pending_allocator = None
@@ -713,14 +735,14 @@ class UAVRMAPPOSACHierRunner(Runner):
         self._pending_qp = pending
 
     def _maybe_train_allocator(self):
-        if self._env_step_count % self.sac_train_interval != 0:
+        if self._env_step_count % self.allocator_train_interval != 0:
             return {}
-        if len(self.alloc_buffer) < max(self.sac_learning_starts, self.alloc_agent.batch_size):
+        if len(self.alloc_buffer) < max(self.allocator_learning_starts, self.alloc_agent.batch_size):
             return {}
 
         metrics = {}
         count = 0
-        for _ in range(self.sac_gradient_steps):
+        for _ in range(self.allocator_gradient_steps):
             out = self.alloc_agent.train_step(self.alloc_buffer)
             if out is None:
                 continue
@@ -769,8 +791,8 @@ class UAVRMAPPOSACHierRunner(Runner):
                 stage_train_infos[stage_name]["individual_rewards"] = float(np.mean(stage_individual_rewards))
 
         stage_train_infos.setdefault("allocator", {})
-        stage_train_infos["allocator"]["sac/random_action"] = float(
-            1.0 if len(self.alloc_buffer) < self.sac_learning_starts else 0.0
+        stage_train_infos["allocator"][f"{self.allocator_algorithm}/random_action"] = float(
+            1.0 if len(self.alloc_buffer) < self.allocator_learning_starts else 0.0
         )
         return stage_train_infos
 
@@ -818,7 +840,7 @@ class UAVRMAPPOSACHierRunner(Runner):
                 alloc_obs = np.asarray(self.envs.step_link(link_data["actions_env"]), dtype=np.float32)
 
                 self._finalize_pending_allocator(alloc_obs)
-                alloc_random = len(self.alloc_buffer) < self.sac_learning_starts
+                alloc_random = len(self.alloc_buffer) < self.allocator_learning_starts
                 alloc_actions = self.alloc_agent.select_actions(
                     alloc_obs,
                     deterministic=False,
@@ -1003,8 +1025,12 @@ class UAVRMAPPOSACHierRunner(Runner):
 
     def save(self):
         Runner.save(self)
-        self.alloc_agent.save(path=os.path.join(self.save_dir, "allocator_sac.pt"))
+        self.alloc_agent.save(
+            path=os.path.join(self.save_dir, f"allocator_{self.allocator_algorithm}.pt")
+        )
 
     def restore(self):
         Runner.restore(self)
-        self.alloc_agent.load(path=os.path.join(self.model_dir, "allocator_sac.pt"))
+        self.alloc_agent.load(
+            path=os.path.join(self.model_dir, f"allocator_{self.allocator_algorithm}.pt")
+        )

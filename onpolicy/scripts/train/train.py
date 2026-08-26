@@ -132,6 +132,8 @@ def main(args):
     is_rainbow = all_args.algorithm_name == "rainbow"
     is_rainbow_hybrid = all_args.algorithm_name == "rainbow_hybrid"
     is_rmappo_sac_alloc = all_args.algorithm_name == "rmappo_sac_alloc"
+    is_rmappo_ddpg_alloc = all_args.algorithm_name == "rmappo_ddpg_alloc"
+    is_rmappo_offpolicy_alloc = is_rmappo_sac_alloc or is_rmappo_ddpg_alloc
     is_sac_discrete = all_args.algorithm_name == "sac_discrete"
     is_sac_continuous = all_args.algorithm_name == "sac_continuous"
     is_sac = is_sac_discrete or is_sac_continuous
@@ -156,14 +158,16 @@ def main(args):
         )
 
     if uses_hier_runner:
-        if all_args.algorithm_name not in ("rmappo", "rainbow", "rainbow_hybrid", "rmappo_sac_alloc"):
+        if all_args.algorithm_name not in (
+            "rmappo", "rainbow", "rainbow_hybrid", "rmappo_sac_alloc", "rmappo_ddpg_alloc"
+        ):
             raise ValueError(
                 "Hierarchical UAV link/allocator training currently supports only --algorithm_name rmappo, "
-                "rainbow, rainbow_hybrid, or rmappo_sac_alloc."
+                "rainbow, rainbow_hybrid, rmappo_sac_alloc, or rmappo_ddpg_alloc."
             )
         if _is_continuous_action_algorithm(all_args) or is_sac or is_value_based:
             raise ValueError("Hierarchical UAV link/allocator training currently supports only rmappo/rainbow variants.")
-        if is_rmappo_sac_alloc:
+        if is_rmappo_offpolicy_alloc:
             if not is_hier_link_mode:
                 raise ValueError(
                     f"{all_args.algorithm_name} requires a hierarchical link-selection mode such as rl_score."
@@ -179,10 +183,14 @@ def main(args):
             all_args.use_recurrent_policy = True
             all_args.use_naive_recurrent_policy = False
             link_stage_name = "Rainbow+PPO"
-        elif is_rmappo_sac_alloc:
+        elif is_rmappo_offpolicy_alloc:
             all_args.use_recurrent_policy = True
             all_args.use_naive_recurrent_policy = False
-            link_stage_name = "MAPPO+SAC" if all_args.use_mappo_for_link_selection else "IPPO+SAC"
+            allocator_name = "SAC" if is_rmappo_sac_alloc else "DDPG"
+            link_stage_name = (
+                f"MAPPO+{allocator_name}" if all_args.use_mappo_for_link_selection
+                else f"IPPO+{allocator_name}"
+            )
         elif is_hier_link_mode:
             link_stage_name = "MAPPO" if all_args.use_mappo_for_link_selection else "IPPO"
         else:
@@ -193,8 +201,12 @@ def main(args):
         print("u are choosing to use rmappo, we set use_recurrent_policy to be True")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
-    elif is_rmappo_sac_alloc:
-        print("u are choosing rmappo_sac_alloc, using recurrent PPO for link/QP and SAC for allocator.")
+    elif is_rmappo_offpolicy_alloc:
+        allocator_name = "SAC" if is_rmappo_sac_alloc else "DDPG"
+        print(
+            f"u are choosing {all_args.algorithm_name}, using recurrent PPO for link/QP "
+            f"and {allocator_name} for allocator."
+        )
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False
         all_args.use_centralized_V = False
@@ -278,11 +290,18 @@ def main(args):
     )
     job_type = "evaluation" if all_args.eval_only else "training"
 
-    # run dir
-    run_dir = Path(os.path.split(os.path.dirname(os.path.abspath(__file__)))[0] + "/results") \
-            / all_args.env_name / all_args.algorithm_name \
-            / all_args.movement_mode / f"agents-{all_args.num_agents}" / penalty_tag \
-            / all_args.experiment_name / job_type
+    # run dir. External roots use the provenance-friendly journal layout while
+    # the legacy default remains byte-for-byte compatible.
+    if all_args.results_root:
+        run_dir = Path(all_args.results_root).resolve() \
+                / all_args.env_name / all_args.algorithm_name / all_args.bitrate_profile \
+                / all_args.movement_mode / f"agents-{all_args.num_agents}" / penalty_tag \
+                / all_args.experiment_name / job_type
+    else:
+        run_dir = Path(os.path.split(os.path.dirname(os.path.abspath(__file__)))[0] + "/results") \
+                / all_args.env_name / all_args.algorithm_name \
+                / all_args.movement_mode / f"agents-{all_args.num_agents}" / penalty_tag \
+                / all_args.experiment_name / job_type
     if not run_dir.exists():
         os.makedirs(str(run_dir))
 
@@ -358,7 +377,7 @@ def main(args):
             raise ValueError(
                 f"rainbow requires Discrete/MultiDiscrete action spaces, got {action_space_names}."
             )
-    if is_rmappo_sac_alloc:
+    if is_rmappo_offpolicy_alloc:
         alloc_idx = int(all_args.num_agents)
         if alloc_idx >= len(action_space_names):
             raise ValueError(f"{all_args.algorithm_name} could not locate the allocator action space.")
@@ -395,9 +414,11 @@ def main(args):
             from onpolicy.runner.dqn.uav_dqn_runner import UAVDQNRunner as Runner
     elif is_sac:
         from onpolicy.runner.sac.uav_sac_runner import UAVSACRunner as Runner
-    elif is_rmappo_sac_alloc:
+    elif is_rmappo_offpolicy_alloc:
         if not uses_hier_runner:
-            raise ValueError("rmappo_sac_alloc currently supports only hierarchical UAV link/allocator environments.")
+            raise ValueError(
+                f"{all_args.algorithm_name} currently supports only hierarchical UAV link/allocator environments."
+            )
         from onpolicy.runner.sac.uav_rmappo_sac_hier_runner import UAVRMAPPOSACHierRunner as Runner
     elif uses_hier_runner:
         from onpolicy.runner.separated.uav_runner_hier_seq import UAVRunnerHierSeq as Runner

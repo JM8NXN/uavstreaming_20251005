@@ -57,6 +57,20 @@ def test_parser_accepts_rmappo_sac_alloc():
     assert parsed.algorithm_name == "rmappo_sac_alloc"
 
 
+def test_parser_accepts_rmappo_ddpg_alloc_with_matched_defaults():
+    args = _base_cli_args()
+    args[args.index("rmappo_sac_alloc")] = "rmappo_ddpg_alloc"
+    parsed = train_module.parse_args(args, get_config())
+    assert parsed.algorithm_name == "rmappo_ddpg_alloc"
+    assert parsed.ddpg_actor_lr == pytest.approx(3.0e-4)
+    assert parsed.ddpg_critic_lr == pytest.approx(3.0e-4)
+    assert parsed.ddpg_buffer_size == 200000
+    assert parsed.ddpg_batch_size == 256
+    assert parsed.ddpg_learning_starts == 10000
+    assert parsed.ddpg_tau == pytest.approx(0.005)
+    assert parsed.ddpg_exploration_noise == pytest.approx(0.1)
+
+
 def test_train_main_rejects_non_dirichlet_allocator_mode():
     args = _base_cli_args()
     idx = args.index("dirichlet")

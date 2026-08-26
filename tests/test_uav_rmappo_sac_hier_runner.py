@@ -33,14 +33,14 @@ from onpolicy.envs.uav.env_link_hier import UAVStreamLinkHierEnv  # noqa: E402
 from onpolicy.runner.sac.uav_rmappo_sac_hier_runner import UAVRMAPPOSACHierRunner  # noqa: E402
 
 
-def _make_args(tmp_path, model_dir=None):
+def _make_args(tmp_path, model_dir=None, algorithm_name="rmappo_sac_alloc"):
     return Namespace(
         env_name="uavstreaming",
         scenario_name="chicago",
         movement_mode="ts",
         num_agents=3,
         episode_length=1,
-        algorithm_name="rmappo_sac_alloc",
+        algorithm_name=algorithm_name,
         experiment_name="runner-test",
         seed=1,
         cuda=False,
@@ -152,11 +152,20 @@ def _make_args(tmp_path, model_dir=None):
         sac_log_std_min=-20.0,
         sac_log_std_max=2.0,
         sac_policy_update_interval=1,
+        ddpg_actor_lr=3.0e-4,
+        ddpg_critic_lr=3.0e-4,
+        ddpg_buffer_size=16,
+        ddpg_batch_size=1,
+        ddpg_learning_starts=1,
+        ddpg_train_interval=1,
+        ddpg_gradient_steps=1,
+        ddpg_tau=0.005,
+        ddpg_exploration_noise=0.1,
     )
 
 
-def _make_runner(tmp_path, model_dir=None):
-    args = _make_args(tmp_path, model_dir=model_dir)
+def _make_runner(tmp_path, model_dir=None, algorithm_name="rmappo_sac_alloc"):
+    args = _make_args(tmp_path, model_dir=model_dir, algorithm_name=algorithm_name)
     envs = DummyVecEnv([lambda: UAVStreamLinkHierEnv(args)])
     config = {
         "all_args": args,
@@ -246,6 +255,30 @@ def test_rmappo_sac_alloc_save_and_restore(tmp_path):
             assert original_state.keys() == restored_state.keys()
             for key in original_state:
                 assert torch.allclose(original_state[key], restored_state[key])
+        finally:
+            restored_envs.close()
+    finally:
+        envs.close()
+
+
+def test_rmappo_ddpg_alloc_reuses_hybrid_runner_and_single_critic(tmp_path):
+    runner, envs = _make_runner(tmp_path, algorithm_name="rmappo_ddpg_alloc")
+    try:
+        _roll_one_step(runner, envs)
+        runner._flush_pending_terminal()
+        allocator_info = runner._maybe_train_allocator()
+        assert runner.allocator_algorithm == "ddpg"
+        assert hasattr(runner.alloc_agent, "critic")
+        assert not hasattr(runner.alloc_agent, "critic1")
+        assert "loss_critic/allocator" in allocator_info
+        runner.save()
+        assert Path(runner.save_dir, "allocator_ddpg.pt").exists()
+        restored_runner, restored_envs = _make_runner(
+            tmp_path, model_dir=runner.save_dir, algorithm_name="rmappo_ddpg_alloc"
+        )
+        try:
+            for key, value in runner.alloc_agent.actor.state_dict().items():
+                assert torch.allclose(value, restored_runner.alloc_agent.actor.state_dict()[key])
         finally:
             restored_envs.close()
     finally:

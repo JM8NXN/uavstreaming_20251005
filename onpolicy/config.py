@@ -161,11 +161,13 @@ def get_config():
                         default='mappo', choices=[
                             "rmappo", "mappo", "happo", "hatrpo", "mat", "mat_dec",
                             "idqn", "dqn", "iqn", "cvar_dqn", "rainbow", "rainbow_hybrid",
-                            "rmappo_sac_alloc",
+                            "rmappo_sac_alloc", "rmappo_ddpg_alloc",
                             "sac_discrete", "sac_continuous",
                         ])
 
     parser.add_argument("--experiment_name", type=str, default="maxmin", help="an identifier to distinguish different experiment.")
+    parser.add_argument("--results_root", type=str, default=None,
+                        help="optional external root for run outputs.")
     parser.add_argument("--seed", type=int, default=1, help="Random seed for numpy/torch")
     parser.add_argument("--cuda", action='store_false', default=True, help="by default True, will use GPU to train; or else will use CPU;")
     parser.add_argument("--cuda_deterministic",
@@ -372,6 +374,16 @@ def get_config():
                         help="maximum log standard deviation for SAC Gaussian policy.")
     parser.add_argument("--sac_policy_update_interval", type=int, default=1,
                         help="update actor/alpha every N critic updates.")
+    # ddpg parameters
+    parser.add_argument("--ddpg_actor_lr", type=float, default=3e-4)
+    parser.add_argument("--ddpg_critic_lr", type=float, default=3e-4)
+    parser.add_argument("--ddpg_buffer_size", type=int, default=200000)
+    parser.add_argument("--ddpg_batch_size", type=int, default=256)
+    parser.add_argument("--ddpg_learning_starts", type=int, default=10000)
+    parser.add_argument("--ddpg_train_interval", type=int, default=1)
+    parser.add_argument("--ddpg_gradient_steps", type=int, default=1)
+    parser.add_argument("--ddpg_tau", type=float, default=0.005)
+    parser.add_argument("--ddpg_exploration_noise", type=float, default=0.1)
     parser.add_argument("--td3_actor_lr", type=float, default=3e-4,
                         help="learning rate for TD3 actor optimizer.")
     parser.add_argument("--td3_critic_lr", type=float, default=3e-4,
