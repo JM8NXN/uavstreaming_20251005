@@ -1,6 +1,8 @@
+import json
 import os
 import time
 from argparse import Namespace
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -49,6 +51,18 @@ class UAVRMAPPOSACHierRunner(Runner):
         super().__init__(config)
         all_args.model_dir = original_model_dir
         self.model_dir = original_model_dir
+        eval_summary_json_path = getattr(all_args, "eval_summary_json_path", None)
+        self.eval_summary_json_path = None
+        if eval_summary_json_path:
+            if not bool(getattr(all_args, "eval_only", False)):
+                raise ValueError("--eval_summary_json_path requires --eval_only.")
+            self.eval_summary_json_path = Path(eval_summary_json_path).expanduser()
+            if not self.eval_summary_json_path.is_absolute():
+                self.eval_summary_json_path = Path.cwd() / self.eval_summary_json_path
+            if self.eval_summary_json_path.exists():
+                raise FileExistsError(
+                    f"Refusing to overwrite evaluation summary: {self.eval_summary_json_path}"
+                )
 
         self.entropy_start = self.all_args.entropy_coef_start \
                              if hasattr(self.all_args, "entropy_coef_start") else self.trainer[0].entropy_coef
@@ -959,6 +973,35 @@ class UAVRMAPPOSACHierRunner(Runner):
         start = self._eval_seed_base() + batch_idx * self.n_eval_rollout_threads
         return [start + rank for rank in range(self.n_eval_rollout_threads)]
 
+    def _write_eval_summary(self, eval_env_infos):
+        if self.eval_summary_json_path is None:
+            return None
+        summary = {
+            key: float(values[0])
+            for key, values in eval_env_infos.items()
+            if values
+        }
+        summary.update(
+            {
+                "algorithm_name": str(self.all_args.algorithm_name),
+                "seed": int(self.all_args.seed),
+                "eval_seed_base": int(self._eval_seed_base()),
+                "eval_episodes": int(self.all_args.eval_episodes),
+                "model_dir": str(Path(self.model_dir).resolve()),
+            }
+        )
+        self.eval_summary_json_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.eval_summary_json_path.with_name(
+            f".{self.eval_summary_json_path.name}.tmp-{os.getpid()}"
+        )
+        temporary.write_text(
+            json.dumps(summary, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, self.eval_summary_json_path)
+        print(f"wrote evaluation summary: {self.eval_summary_json_path}")
+        return summary
+
     @torch.no_grad()
     def eval(self, total_num_steps):
         eval_episode_rewards = []
@@ -1022,6 +1065,8 @@ class UAVRMAPPOSACHierRunner(Runner):
                 eval_env_infos[f"eval_agents/agent{agent_id}/reward"] = [float(np.mean(arr))]
         eval_env_infos["eval_average_episode_rewards"] = [float(np.mean(eval_episode_rewards))]
         self.log_env(eval_env_infos, total_num_steps)
+        self._write_eval_summary(eval_env_infos)
+        return eval_env_infos
 
     def save(self):
         Runner.save(self)

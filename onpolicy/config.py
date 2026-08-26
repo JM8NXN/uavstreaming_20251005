@@ -455,6 +455,8 @@ def get_config():
 
     parser.add_argument("--eval_only", action='store_true', default=False,
         help="Evaluate pretrained model at --model_dir for --eval_episodes episodes and exit (no training).")
+    parser.add_argument("--eval_summary_json_path", type=str, default=None,
+        help="Optional JSON path where eval_only writes the scalar evaluation summary.")
 
     # uav streaming parameters
     parser.add_argument("--carrier_frequency", type=float, default=2.0e9,
