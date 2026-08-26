@@ -11,6 +11,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    from onpolicy.scripts.summarize_jsas_ddpg_baseline import _write_csv, summarize
+except ImportError:  # Direct execution from onpolicy/scripts.
+    from summarize_jsas_ddpg_baseline import _write_csv, summarize
+
 
 SEEDS = (1, 2, 3, 4, 5)
 
@@ -129,6 +134,12 @@ def main() -> None:
     if contract.get("schema_version") != 1 or contract.get("seeds") != list(SEEDS):
         raise ValueError("Evaluation contract must bind schema_version=1 and seeds 1-5.")
     output_root = args.output_root.expanduser().resolve()
+    paired_summary_path = output_root / "paired_summary.json"
+    paired_csv_path = output_root / "paired_seed_metrics.csv"
+    evaluation_manifest_path = output_root / "evaluation_manifest.json"
+    for path in (paired_summary_path, paired_csv_path, evaluation_manifest_path):
+        if path.exists():
+            raise FileExistsError(f"Refusing to overwrite evaluation artifact: {path}")
 
     for method, algorithm in (("proposed", "rmappo"), ("ddpg", "rmappo_ddpg_alloc")):
         for seed in SEEDS:
@@ -186,6 +197,38 @@ def main() -> None:
                 }
             )
             _atomic_json(summary_path, summary)
+
+    paired_summary = summarize(output_root)
+    _atomic_json(paired_summary_path, paired_summary)
+    _write_csv(paired_csv_path, paired_summary)
+    evaluation_summaries = {
+        f"{method}_seed{seed}": {
+            "path": str(output_root / method / f"seed{seed}" / "evaluation_summary.json"),
+            "sha256": _sha256(
+                output_root / method / f"seed{seed}" / "evaluation_summary.json"
+            ),
+        }
+        for method in ("proposed", "ddpg")
+        for seed in SEEDS
+    }
+    _atomic_json(
+        evaluation_manifest_path,
+        {
+            "schema_version": 1,
+            "status": "completed",
+            "contract_path": str(args.contract.resolve()),
+            "contract_sha256": _sha256(args.contract.resolve()),
+            "paired_summary": {
+                "path": str(paired_summary_path),
+                "sha256": _sha256(paired_summary_path),
+            },
+            "paired_seed_metrics": {
+                "path": str(paired_csv_path),
+                "sha256": _sha256(paired_csv_path),
+            },
+            "evaluation_summaries": evaluation_summaries,
+        },
+    )
 
 
 if __name__ == "__main__":
